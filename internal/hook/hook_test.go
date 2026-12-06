@@ -104,11 +104,17 @@ func TestRunAllowsEverythingElse(t *testing.T) {
 		{"claude blank command", Claude, claudePayload("  ")},
 		{"claude invalid JSON", Claude, "not json"},
 		{"claude empty payload", Claude, ""},
+		{"claude wrong-case tool name key", Claude, `{"TOOL_NAME":"Bash","tool_input":{"command":"./gradlew test"}}`},
+		{"claude wrong-case command key", Claude, `{"tool_name":"Bash","tool_input":{"Command":"./gradlew test"}}`},
 		{"codex non-Gradle command", Codex, codexPayload("ls -la")},
 		{"codex non-object tool input", Codex, `{"tool_input":"./gradlew test"}`},
+		{"codex wrong-case tool input key", Codex, `{"TOOL_INPUT":{"command":"./gradlew test"}}`},
+		{"codex wrong-case command key", Codex, `{"tool_input":{"Command":"./gradlew test"}}`},
 		{"copilot non-Gradle command", Copilot, copilotPayload("ls -la")},
 		{"copilot other tool", Copilot, `{"toolName":"view","toolArgs":"{\"path\":\"build.gradle\"}"}`},
 		{"copilot invalid tool args", Copilot, `{"toolName":"bash","toolArgs":"./gradlew test"}`},
+		{"copilot wrong-case tool name key", Copilot, `{"ToolName":"bash","toolArgs":"{\"command\":\"./gradlew test\"}"}`},
+		{"copilot wrong-case command key", Copilot, `{"toolName":"bash","toolArgs":"{\"Command\":\"./gradlew test\"}"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

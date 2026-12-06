@@ -465,6 +465,38 @@ func TestRunRewrite(t *testing.T) {
 	}
 }
 
+func TestRunHook(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		payload string
+		code    int
+		stdout  string
+		stderr  string
+	}{
+		{"claude", []string{"hook", "claude"}, `{"tool_name":"Bash","tool_input":{"command":"./gradlew test"}}`, 0, `"permissionDecision":"deny"`, ""},
+		{"codex", []string{"hook", "codex"}, `{"tool_input":{"command":"./gradlew test"}}`, 2, "", "build-brief ./gradlew test"},
+		{"copilot", []string{"hook", "copilot"}, `{"toolName":"bash","toolArgs":"{\"command\":\"./gradlew test\"}"}`, 0, `"permissionDecision":"deny"`, ""},
+		{"allow", []string{"hook", "codex"}, `{"tool_input":{"command":"echo hello"}}`, 0, "", ""},
+		{"missing agent", []string{"hook"}, "", 2, "", "hook requires one of:"},
+		{"unknown agent", []string{"hook", "unknown"}, "", 2, "", "hook requires one of:"},
+		{"extra argument", []string{"hook", "claude", "extra"}, "", 2, "", "hook requires one of:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), tc.args, strings.NewReader(tc.payload), &stdout, &stderr)
+			if code != tc.code {
+				t.Fatalf("exit code = %d, want %d: %s", code, tc.code, &stderr)
+			}
+			for _, stream := range []struct{ got, want string }{{stdout.String(), tc.stdout}, {stderr.String(), tc.stderr}} {
+				if (stream.want == "" && stream.got != "") || !strings.Contains(stream.got, stream.want) {
+					t.Errorf("unexpected output %q, want %q", stream.got, stream.want)
+				}
+			}
+		})
+	}
+}
+
 func TestRunRewriteCommandChain(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer

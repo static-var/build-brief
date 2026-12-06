@@ -2,6 +2,7 @@ package install
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -35,6 +37,7 @@ var runRTKHelp = func() error {
 
 var userHomeDir = os.UserHomeDir
 var userConfigDir = os.UserConfigDir
+var executable = os.Executable
 var termIsTerminal = func(fd int) bool {
 	return term.IsTerminal(fd)
 }
@@ -44,8 +47,11 @@ var termMakeRaw = func(fd int) (*term.State, error) {
 var termRestore = func(fd int, state *term.State) error {
 	return term.Restore(fd, state)
 }
+var runClaudePluginCommand = func(binary string, args ...string) ([]byte, error) {
+	return exec.Command(binary, args...).CombinedOutput()
+}
 var runClaudePluginInstall = func(binary, marketplaceDir, pluginRef string) error {
-	addOutput, addErr := exec.Command(binary, "plugin", "marketplace", "add", marketplaceDir).CombinedOutput()
+	addOutput, addErr := runClaudePluginCommand(binary, "plugin", "marketplace", "add", marketplaceDir)
 	if addErr != nil {
 		message := strings.TrimSpace(string(addOutput))
 		if message != "" && !strings.Contains(strings.ToLower(message), "already") {
@@ -56,17 +62,17 @@ var runClaudePluginInstall = func(binary, marketplaceDir, pluginRef string) erro
 		}
 	}
 
-	installOutput, installErr := exec.Command(binary, "plugin", "install", pluginRef).CombinedOutput()
-	if installErr == nil {
-		return nil
+	installOutput, installErr := runClaudePluginCommand(binary, "plugin", "install", pluginRef)
+	if installErr != nil {
+		return fmt.Errorf("install plugin: %w: %s", installErr, strings.TrimSpace(string(installOutput)))
 	}
 
-	message := strings.TrimSpace(string(installOutput))
-	if message == "" {
-		return installErr
+	// Installing an existing plugin leaves its cached copy unchanged.
+	updateOutput, updateErr := runClaudePluginCommand(binary, "plugin", "update", pluginRef)
+	if updateErr != nil {
+		return fmt.Errorf("update plugin: %w: %s", updateErr, strings.TrimSpace(string(updateOutput)))
 	}
-
-	return fmt.Errorf("%w: %s", installErr, message)
+	return nil
 }
 var runCopilotPluginInstall = func(binary, pluginDir string) error {
 	output, err := exec.Command(binary, "plugin", "install", pluginDir).CombinedOutput()
@@ -791,6 +797,10 @@ func installClaudePlugin(tool DetectedTool) (string, error) {
 	if strings.TrimSpace(tool.DetectedBinary) == "" {
 		return "", errors.New("claude binary not found in PATH")
 	}
+	command, err := hookCommand(hook.Claude)
+	if err != nil {
+		return "", err
+	}
 
 	home, err := userHomeDir()
 	if err != nil {
@@ -800,10 +810,10 @@ func installClaudePlugin(tool DetectedTool) (string, error) {
 	marketplaceRoot := filepath.Join(home, ".claude", "marketplaces", "build-brief")
 	pluginRoot := filepath.Join(marketplaceRoot, "plugins", "build-brief")
 
-	if err := writeJSONFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"), claudePluginManifest()); err != nil {
+	if err := writeJSONFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"), claudePluginManifest(command)); err != nil {
 		return "", err
 	}
-	if err := writeJSONFile(filepath.Join(pluginRoot, "hooks", "hooks.json"), claudePluginHooksConfig()); err != nil {
+	if err := writeJSONFile(filepath.Join(pluginRoot, "hooks", "hooks.json"), claudePluginHooksConfig(command)); err != nil {
 		return "", err
 	}
 	// Earlier versions ran this script from the hook; the hook now calls build-brief directly.
@@ -826,6 +836,10 @@ func installCopilotPlugin(tool DetectedTool) (string, error) {
 	if strings.TrimSpace(tool.DetectedBinary) == "" {
 		return "", errors.New("copilot binary not found in PATH")
 	}
+	command, err := hookCommand(hook.Copilot)
+	if err != nil {
+		return "", err
+	}
 
 	home, err := userHomeDir()
 	if err != nil {
@@ -836,7 +850,7 @@ func installCopilotPlugin(tool DetectedTool) (string, error) {
 	if err := writeJSONFile(filepath.Join(sourceDir, "plugin.json"), copilotPluginManifest()); err != nil {
 		return "", err
 	}
-	if err := writeJSONFile(filepath.Join(sourceDir, "hooks.json"), copilotHooksConfig()); err != nil {
+	if err := writeJSONFile(filepath.Join(sourceDir, "hooks.json"), copilotHooksConfig(command)); err != nil {
 		return "", err
 	}
 
@@ -848,6 +862,10 @@ func installCopilotPlugin(tool DetectedTool) (string, error) {
 }
 
 func installCodexPlugin(tool DetectedTool) (string, error) {
+	command, err := hookCommand(hook.Codex)
+	if err != nil {
+		return "", err
+	}
 	home, err := userHomeDir()
 	if err != nil {
 		return "", err
@@ -862,7 +880,7 @@ func installCodexPlugin(tool DetectedTool) (string, error) {
 	if err := writeJSONFile(filepath.Join(sourceDir, ".codex-plugin", "plugin.json"), codexPluginManifest()); err != nil {
 		return "", err
 	}
-	if err := writeJSONFile(filepath.Join(sourceDir, "hooks.json"), codexHooksConfig()); err != nil {
+	if err := writeJSONFile(filepath.Join(sourceDir, "hooks.json"), codexHooksConfig(command)); err != nil {
 		return "", err
 	}
 
@@ -884,7 +902,7 @@ func installCodexPlugin(tool DetectedTool) (string, error) {
 		tomlEdit{section: "[features]", key: "hooks", value: "true"},
 		tomlEdit{section: "[features]", key: "plugin_hooks", value: "true"},
 		tomlEdit{section: "[features]", key: "codex_hooks", remove: true},
-		tomlEdit{section: fmt.Sprintf(`[hooks.state.%q]`, codexPreToolUseHookKey()), key: "trusted_hash", value: strconv.Quote(codexPreToolUseHookHash())},
+		tomlEdit{section: fmt.Sprintf(`[hooks.state.%q]`, codexPreToolUseHookKey()), key: "trusted_hash", value: strconv.Quote(codexPreToolUseHookHash(command))},
 		tomlEdit{section: fmt.Sprintf(`[plugins.%q]`, codexPluginID()), key: "enabled", value: "true"},
 	); err != nil {
 		return "", err
@@ -1013,13 +1031,13 @@ func codexPreToolUseHookKey() string {
 	return codexPluginID() + ":hooks.json:pre_tool_use:0:0"
 }
 
-func codexPreToolUseHookHash() string {
+func codexPreToolUseHookHash(command string) string {
 	identity := map[string]any{
 		"event_name": "pre_tool_use",
 		"hooks": []any{
 			map[string]any{
 				"async":         false,
-				"command":       codexPreToolUseCommand(),
+				"command":       command,
 				"statusMessage": "Checking Bash command for build-brief",
 				"timeout":       600,
 				"type":          "command",
@@ -1027,11 +1045,14 @@ func codexPreToolUseHookHash() string {
 		},
 		"matcher": "Bash",
 	}
-	serialized, err := json.Marshal(identity)
-	if err != nil {
+	var serialized bytes.Buffer
+	encoder := json.NewEncoder(&serialized)
+	// Match Codex's JSON serialization when the executable path contains &, < or >.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(identity); err != nil {
 		return ""
 	}
-	hash := sha256.Sum256(serialized)
+	hash := sha256.Sum256(bytes.TrimSuffix(serialized.Bytes(), []byte("\n")))
 	return "sha256:" + hex.EncodeToString(hash[:])
 }
 
@@ -1050,23 +1071,19 @@ func copilotPluginManifest() map[string]any {
 	}
 }
 
-func copilotHooksConfig() map[string]any {
+func copilotHooksConfig(command string) map[string]any {
 	return map[string]any{
 		"version": 1,
 		"hooks": map[string]any{
 			"preToolUse": []any{
 				map[string]any{
 					"type":       "command",
-					"bash":       copilotPreToolUseCommand(),
+					"bash":       command,
 					"timeoutSec": 30,
 				},
 			},
 		},
 	}
-}
-
-func copilotPreToolUseCommand() string {
-	return hookCommand(hook.Copilot)
 }
 
 const (
@@ -1078,10 +1095,12 @@ func claudePluginRef() string {
 	return claudePluginName + "@" + claudeMarketplaceName
 }
 
-func claudePluginManifest() map[string]any {
+func claudePluginManifest(command string) map[string]any {
+	// Include the command so moving the binary refreshes Claude's cached hook.
+	commandHash := sha256.Sum256([]byte(command))
 	return map[string]any{
 		"name":        claudePluginName,
-		"version":     "1.0.0",
+		"version":     fmt.Sprintf("1.1.0+%x", commandHash[:8]),
 		"description": "Guard routine Gradle Bash commands by steering Claude Code toward build-brief.",
 		"author": map[string]any{
 			"name": "Static Var",
@@ -1110,7 +1129,7 @@ func claudePluginMarketplace() map[string]any {
 	}
 }
 
-func claudePluginHooksConfig() map[string]any {
+func claudePluginHooksConfig(command string) map[string]any {
 	return map[string]any{
 		"description": "build-brief guardrail hooks",
 		"hooks": map[string]any{
@@ -1120,7 +1139,7 @@ func claudePluginHooksConfig() map[string]any {
 					"hooks": []any{
 						map[string]any{
 							"type":          "command",
-							"command":       hookCommand(hook.Claude),
+							"command":       command,
 							"timeout":       30,
 							"statusMessage": "Checking Bash command for build-brief",
 						},
@@ -1161,7 +1180,7 @@ func codexPluginManifest() map[string]any {
 	}
 }
 
-func codexHooksConfig() map[string]any {
+func codexHooksConfig(command string) map[string]any {
 	return map[string]any{
 		"hooks": map[string]any{
 			"PreToolUse": []any{
@@ -1171,7 +1190,7 @@ func codexHooksConfig() map[string]any {
 						map[string]any{
 							"type":          "command",
 							"statusMessage": "Checking Bash command for build-brief",
-							"command":       codexPreToolUseCommand(),
+							"command":       command,
 						},
 					},
 				},
@@ -1180,15 +1199,16 @@ func codexHooksConfig() map[string]any {
 	}
 }
 
-func codexPreToolUseCommand() string {
-	return hookCommand(hook.Codex)
-}
-
-// hookCommand returns the hook command for agent. It has no shell operators, so
-// it runs the same under sh, bash and cmd, and serializes without JSON escapes,
-// which keeps the Codex trusted_hash stable.
-func hookCommand(agent string) string {
-	return "build-brief hook " + agent
+func hookCommand(agent string) (string, error) {
+	binary, err := executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve build-brief executable: %w", err)
+	}
+	// POSIX shells expand these characters inside double quotes; cmd needs the native path.
+	if runtime.GOOS != "windows" {
+		binary = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(binary)
+	}
+	return `"` + binary + `" hook ` + agent, nil
 }
 
 func upsertCodexMarketplace(path, sourcePath string) error {

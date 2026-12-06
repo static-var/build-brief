@@ -84,49 +84,45 @@ func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func claudeCommand(payload []byte) (string, bool) {
-	var input struct {
-		ToolName  string `json:"tool_name"`
-		ToolInput struct {
-			Command string `json:"command"`
-		} `json:"tool_input"`
-	}
-	if json.Unmarshal(payload, &input) != nil || input.ToolName != "Bash" {
+	var input map[string]any
+	if json.Unmarshal(payload, &input) != nil || input["tool_name"] != "Bash" {
 		return "", false
 	}
-	return input.ToolInput.Command, true
+	toolInput, _ := input["tool_input"].(map[string]any)
+	command, ok := toolInput["command"].(string)
+	return command, ok
 }
 
 // codexCommand needs no tool name check: the plugin's hook matcher already
 // limits it to Bash.
 func codexCommand(payload []byte) (string, bool) {
-	var input struct {
-		ToolInput struct {
-			Command string `json:"command"`
-		} `json:"tool_input"`
-	}
+	var input map[string]any
 	if json.Unmarshal(payload, &input) != nil {
 		return "", false
 	}
-	return input.ToolInput.Command, true
+	toolInput, _ := input["tool_input"].(map[string]any)
+	command, ok := toolInput["command"].(string)
+	return command, ok
 }
 
 // copilotCommand reads the command from toolArgs, which Copilot sends as a
 // JSON-encoded string rather than an object.
 func copilotCommand(payload []byte) (string, bool) {
-	var input struct {
-		ToolName string `json:"toolName"`
-		ToolArgs string `json:"toolArgs"`
-	}
-	if json.Unmarshal(payload, &input) != nil || !strings.EqualFold(input.ToolName, "bash") {
+	var input map[string]any
+	if json.Unmarshal(payload, &input) != nil {
 		return "", false
 	}
-	var args struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal([]byte(input.ToolArgs), &args) != nil {
+	toolName, _ := input["toolName"].(string)
+	if !strings.EqualFold(toolName, "bash") {
 		return "", false
 	}
-	return args.Command, true
+	toolArgs, _ := input["toolArgs"].(string)
+	var args map[string]any
+	if json.Unmarshal([]byte(toolArgs), &args) != nil {
+		return "", false
+	}
+	command, ok := args["command"].(string)
+	return command, ok
 }
 
 func writeJSON(w io.Writer, value any) {

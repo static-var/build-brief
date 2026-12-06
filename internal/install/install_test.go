@@ -3,13 +3,104 @@ package install
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestClaudePluginInstallRefreshesCache(t *testing.T) {
+	original := runClaudePluginCommand
+	t.Cleanup(func() { runClaudePluginCommand = original })
+	for _, failAt := range []string{"", "install", "update"} {
+		t.Run("failure="+failAt, func(t *testing.T) {
+			var calls []string
+			runClaudePluginCommand = func(binary string, args ...string) ([]byte, error) {
+				calls = append(calls, binary+" "+strings.Join(args, " "))
+				if args[1] == "marketplace" {
+					return []byte("marketplace already exists"), errors.New("exists")
+				}
+				if args[1] == failAt {
+					return []byte("refresh failed"), errors.New("exit 1")
+				}
+				return []byte("already installed"), nil
+			}
+			err := runClaudePluginInstall("claude", "/marketplace", claudePluginRef())
+			want := []string{
+				"claude plugin marketplace add /marketplace",
+				"claude plugin install build-brief@build-brief-local",
+			}
+			if failAt != "install" {
+				want = append(want, "claude plugin update build-brief@build-brief-local")
+			}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("commands = %v, want %v", calls, want)
+			}
+			if failAt == "" && err != nil {
+				t.Fatal(err)
+			}
+			if failAt != "" && (err == nil || !strings.Contains(err.Error(), failAt+" plugin:") || !strings.Contains(err.Error(), "refresh failed")) {
+				t.Fatalf("expected %s error with CLI output, got %v", failAt, err)
+			}
+		})
+	}
+}
+
+func TestHookCommandQuotesExecutable(t *testing.T) {
+	original := executable
+	t.Cleanup(func() { executable = original })
+	binary := filepath.Join(t.TempDir(), "build brief & tools", "build-brief")
+	executable = func() (string, error) { return binary, nil }
+	for _, agent := range []string{"claude", "codex", "copilot"} {
+		command, err := hookCommand(agent)
+		if want := `"` + binary + `" hook ` + agent; err != nil || command != want {
+			t.Fatalf("command = %q, %v; want %q", command, err, want)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		binary = filepath.Join(t.TempDir(), "build brief & $HOME `echo injected` \"quoted\" \\ tools")
+		if err := os.Symlink("/bin/echo", binary); err != nil {
+			t.Fatal(err)
+		}
+		command, err := hookCommand("claude")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Env = []string{"PATH=" + t.TempDir()}
+		if output, err := cmd.CombinedOutput(); err != nil || string(output) != "hook claude\n" {
+			t.Fatalf("quoted command failed: %s, %v", output, err)
+		}
+	}
+	executable = func() (string, error) { return "", errors.New("unavailable") }
+	if _, err := hookCommand("codex"); err == nil {
+		t.Fatal("expected executable resolution error")
+	}
+}
+
+func TestCodexHookHashUsesUnescapedPath(t *testing.T) {
+	const identity = `{"event_name":"pre_tool_use","hooks":[{"async":false,"command":"\"/opt/tools & bins/build-brief\" hook codex","statusMessage":"Checking Bash command for build-brief","timeout":600,"type":"command"}],"matcher":"Bash"}`
+	want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(identity)))
+	if got := codexPreToolUseHookHash(`"/opt/tools & bins/build-brief" hook codex`); got != want {
+		t.Fatalf("hash = %q, want %q", got, want)
+	}
+}
+
+func TestClaudePluginVersionTracksHookCommand(t *testing.T) {
+	oldVersion := claudePluginManifest(`"/old/build-brief" hook claude`)["version"]
+	newVersion := claudePluginManifest(`"/new/build-brief" hook claude`)["version"]
+	if oldVersion == newVersion {
+		t.Fatalf("moving the binary kept Claude's cached version: %s", newVersion)
+	}
+}
 
 func TestInstallLocalRequiresExistingAgentsUnlessForced(t *testing.T) {
 	original := runRTKHelp
@@ -286,9 +377,7 @@ func TestInstallGlobalCreatesCopilotPluginWithoutInstructionsFile(t *testing.T) 
 	if !strings.Contains(string(hooksContent), `"preToolUse"`) {
 		t.Fatalf("expected preToolUse hook, got %q", string(hooksContent))
 	}
-	if !strings.Contains(string(hooksContent), `"bash": "build-brief hook copilot"`) {
-		t.Fatalf("expected build-brief hook delegation, got %q", string(hooksContent))
-	}
+	assertInstalledHookCommand(t, hooksContent, "bash", "copilot")
 }
 
 func TestInstallGlobalCreatesClaudePluginWithoutInstructionsFile(t *testing.T) {
@@ -365,6 +454,9 @@ func TestInstallGlobalCreatesClaudePluginWithoutInstructionsFile(t *testing.T) {
 	if !strings.Contains(string(manifestContent), `"name": "build-brief"`) {
 		t.Fatalf("expected plugin manifest name, got %q", string(manifestContent))
 	}
+	if !strings.Contains(string(manifestContent), `"version": "1.1.0+`) {
+		t.Fatalf("expected updated Claude plugin version, got %q", manifestContent)
+	}
 
 	marketplacePath := filepath.Join(home, ".claude", "marketplaces", "build-brief", ".claude-plugin", "marketplace.json")
 	marketplaceContent, err := os.ReadFile(marketplacePath)
@@ -383,9 +475,7 @@ func TestInstallGlobalCreatesClaudePluginWithoutInstructionsFile(t *testing.T) {
 	if !strings.Contains(string(hooksContent), `"PreToolUse"`) {
 		t.Fatalf("expected PreToolUse hook, got %q", string(hooksContent))
 	}
-	if !strings.Contains(string(hooksContent), `"command": "build-brief hook claude"`) {
-		t.Fatalf("expected build-brief hook command, got %q", string(hooksContent))
-	}
+	assertInstalledHookCommand(t, hooksContent, "command", "claude")
 	if _, err := os.Stat(staleScript); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected stale hook script to be removed, stat err=%v", err)
 	}
@@ -406,7 +496,9 @@ func TestInstallGlobalCreatesCodexPluginWithoutAgentsFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatalf("create codex config dir: %v", err)
 	}
-	if err := os.WriteFile(configPath, []byte("[features]\ncodex_hooks = true\n\n[model]\nname = \"test\"\n"), 0o644); err != nil {
+	existingConfig := "[features]\ncodex_hooks = true\n\n[model]\nname = \"test\"\n" +
+		`[hooks.state."build-brief@local-user-plugins:hooks.json:pre_tool_use:0:0"]` + "\ntrusted_hash = \"sha256:old\"\n"
+	if err := os.WriteFile(configPath, []byte(existingConfig), 0o644); err != nil {
 		t.Fatalf("write existing codex config: %v", err)
 	}
 
@@ -445,9 +537,7 @@ func TestInstallGlobalCreatesCodexPluginWithoutAgentsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read codex hooks: %v", err)
 	}
-	if !strings.Contains(string(hooksContent), `"command": "build-brief hook codex"`) {
-		t.Fatalf("expected build-brief hook delegation in hooks, got %q", string(hooksContent))
-	}
+	assertInstalledHookCommand(t, hooksContent, "command", "codex")
 	if !strings.Contains(string(hooksContent), "PreToolUse") {
 		t.Fatalf("expected PreToolUse hook in hooks.json, got %q", string(hooksContent))
 	}
@@ -497,8 +587,12 @@ func TestInstallGlobalCreatesCodexPluginWithoutAgentsFile(t *testing.T) {
 	if !strings.Contains(configText, `[hooks.state."build-brief@local-user-plugins:hooks.json:pre_tool_use:0:0"]`) {
 		t.Fatalf("expected trusted hook state entry, got %q", configText)
 	}
-	if !strings.Contains(configText, "trusted_hash = \"sha256:") {
-		t.Fatalf("expected trusted hook hash, got %q", configText)
+	command, err := hookCommand("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(configText, "trusted_hash = "+strconv.Quote(codexPreToolUseHookHash(command))) || strings.Count(configText, "trusted_hash") != 1 {
+		t.Fatalf("expected old trusted hash to be replaced, got %q", configText)
 	}
 	if !strings.Contains(configText, `[plugins."build-brief@local-user-plugins"]`) || !strings.Contains(configText, "enabled = true") {
 		t.Fatalf("expected enabled plugin entry, got %q", configText)
@@ -507,6 +601,25 @@ func TestInstallGlobalCreatesCodexPluginWithoutAgentsFile(t *testing.T) {
 	cacheManifestPath := filepath.Join(home, ".codex", "plugins", "cache", "local-user-plugins", "build-brief", "local", ".codex-plugin", "plugin.json")
 	if _, err := os.Stat(cacheManifestPath); err != nil {
 		t.Fatalf("expected cached codex plugin manifest, stat err=%v", err)
+	}
+	cacheHooks, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(cacheManifestPath)), "hooks.json"))
+	if err != nil || !bytes.Equal(cacheHooks, hooksContent) {
+		t.Fatalf("cached hooks differ from installed hooks: %s, %v", cacheHooks, err)
+	}
+}
+
+func assertInstalledHookCommand(t *testing.T, content []byte, key, agent string) {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(`"` + binary + `" hook ` + agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), `"`+key+`": `+string(want)) {
+		t.Fatalf("expected absolute hook command %s, got %s", want, content)
 	}
 }
 

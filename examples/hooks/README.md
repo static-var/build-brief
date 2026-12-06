@@ -3,6 +3,10 @@
 Hooks are useful as optional adoption helpers, but they are still secondary to the
 direct `build-brief` executable and instruction-file guidance.
 
+Managed Claude Code, Codex, and Copilot hooks use the quoted absolute path of
+the binary running `build-brief --global`. Rerun `--global` after moving that
+binary or switching installations.
+
 Recommended use of hooks:
 
 - remind agents to prefer `build-brief` over raw `gradle`
@@ -60,7 +64,11 @@ continue in place the way the OpenCode plugin can.
 
 For a manual setup, merge the `PreToolUse` snippet from
 `examples/hooks/claude-code/settings.json` into your Claude Code settings. It
-runs `build-brief hook claude`, the same command the managed plugin uses.
+runs `build-brief hook claude`. Replace `build-brief` in the snippet with the
+quoted absolute path to your binary so the hook runs that installation.
+
+The managed installer also updates existing Claude plugins to refresh their
+cached hooks.
 
 The example hook and the managed Claude plugin both block routine raw Gradle
 commands, including chained segments such as `gradle test && gradle check`, and
