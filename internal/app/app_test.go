@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -450,6 +451,7 @@ func TestRunPrintsDoctorHelp(t *testing.T) {
 }
 
 func TestRunRewrite(t *testing.T) {
+	t.Setenv("PATHEXT", ".EXE")
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 
@@ -465,7 +467,42 @@ func TestRunRewrite(t *testing.T) {
 	}
 }
 
+func TestRunHook(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		payload string
+		code    int
+		stdout  string
+		stderr  string
+	}{
+		{"claude", []string{"hook", "claude"}, `{"tool_name":"Bash","tool_input":{"command":"./gradlew test"}}`, 0, `"permissionDecision":"deny"`, ""},
+		{"codex", []string{"hook", "codex"}, `{"tool_input":{"command":"./gradlew test"}}`, 2, "", "Command text is omitted"},
+		{"copilot", []string{"hook", "copilot"}, `{"toolName":"bash","toolArgs":"{\"command\":\"./gradlew test\"}"}`, 0, `"permissionDecision":"deny"`, ""},
+		{"allow", []string{"hook", "codex"}, `{"tool_input":{"command":"echo hello"}}`, 0, "", ""},
+		{"missing agent", []string{"hook"}, "", 2, "", "hook requires one of:"},
+		{"unknown agent", []string{"hook", "unknown"}, "", 2, "", "hook requires one of:"},
+		{"extra argument", []string{"hook", "claude", "extra"}, "", 2, "", "hook requires one of:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), tc.args, strings.NewReader(tc.payload), &stdout, &stderr)
+			if code != tc.code {
+				t.Fatalf("exit code = %d, want %d: %s", code, tc.code, &stderr)
+			}
+			for _, stream := range []struct{ got, want string }{{stdout.String(), tc.stdout}, {stderr.String(), tc.stderr}} {
+				if (stream.want == "" && stream.got != "") || !strings.Contains(stream.got, stream.want) {
+					t.Errorf("unexpected output %q, want %q", stream.got, stream.want)
+				}
+			}
+		})
+	}
+}
+
 func TestRunRewriteCommandChain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows command chains are left unchanged")
+	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 

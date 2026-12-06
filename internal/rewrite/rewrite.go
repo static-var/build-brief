@@ -1,33 +1,123 @@
 package rewrite
 
 import (
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"unicode"
 )
 
 var (
-	gradleCheckPattern   = regexp.MustCompile(`^(?:which|command\s+-v)\s+(?:gradle|\.{0,2}/gradlew(?:\.bat)?|gradlew(?:\.bat)?)$`)
-	gradleCommandPattern = regexp.MustCompile(`^(?:gradle|\.{0,2}/gradlew(?:\.bat)?|gradlew(?:\.bat)?)(?:\s+(.*))?$`)
+	gradleCheckPattern             = regexp.MustCompile(`^(?:which|command\s+-v)\s+(?:gradle|\.{0,2}/gradlew(?:\.bat)?|gradlew(?:\.bat)?)$`)
+	gradleCommandPattern           = regexp.MustCompile(`^(?:gradle|\.{0,2}/gradlew(?:\.bat)?|gradlew(?:\.bat)?)(?:\s+(.*))?$`)
+	powerShellGradleCheckPattern   = regexp.MustCompile(`(?i)^(?:which|command\s+-v|Get-Command(?:\s+-Name)?)\s+(?:gradle|\.{0,2}[/\\]gradlew(?:\.bat)?|gradlew(?:\.bat)?)$`)
+	powerShellGradleCommandPattern = regexp.MustCompile(`(?i)^(?:gradle|\.{0,2}[/\\]gradlew(?:\.bat)?|gradlew(?:\.bat)?)(?:\s+(.*))?$`)
 )
 
 type part struct {
 	text        string
 	isSeparator bool
+	stopParsing bool
+}
+
+// HasPowerShellStopParsing reports an unquoted stop-parsing token outside comments.
+func HasPowerShellStopParsing(command string) bool {
+	for _, part := range splitCommandChain(command, '`') {
+		if part.stopParsing {
+			return true
+		}
+	}
+	return false
 }
 
 func ShellCommand(command string) (string, bool) {
+	return shellCommand(command, "build-brief", "command -v build-brief", '\\')
+}
+
+// ShellCommandWithExecutable renders generated segments with an absolute executable.
+func ShellCommandWithExecutable(command, executable string) (string, bool) {
+	quoted := ShellExecutable(executable)
+	return shellCommand(command, quoted, "command -v "+quoted, '\\')
+}
+
+// ShellExecutable quotes an executable path for Bash.
+func ShellExecutable(executable string) string {
+	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(executable)
+	return `"` + quoted + `"`
+}
+
+// PowerShellCommandWithExecutable renders the executable with PowerShell's call operator.
+func PowerShellCommandWithExecutable(command, executable string) (string, bool) {
+	quoted := PowerShellExecutable(executable)
+	return shellCommand(command, quoted, "Get-Command -Name "+strings.TrimPrefix(quoted, "& "), '`')
+}
+
+// PowerShellExecutable quotes an executable path with PowerShell's call operator.
+func PowerShellExecutable(executable string) string {
+	return "& '" + strings.ReplaceAll(executable, "'", "''") + "'"
+}
+
+// HasNativeWindowsWrapper checks native wrapper paths at Bash-compatible statement boundaries.
+func HasNativeWindowsWrapper(command string) bool {
+	for _, part := range splitCommandChain(command, '\\') {
+		segment := strings.TrimSpace(part.text)
+		fields := strings.Fields(segment)
+		if part.isSeparator || len(fields) == 0 {
+			continue
+		}
+		invocation := powerShellGradleCommandPattern.MatchString(segment)
+		lookup := powerShellGradleCheckPattern.MatchString(segment)
+		if (invocation && strings.Contains(fields[0], `\`)) ||
+			(lookup && strings.Contains(fields[len(fields)-1], `\`)) {
+			if _, changed := PowerShellCommandWithExecutable(segment, "build-brief"); changed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func shellCommand(command, executable, lookup string, escape byte) (string, bool) {
+	original := command
+	command = strings.TrimLeftFunc(command, unicode.IsSpace)
+	trimmedRight := strings.TrimRightFunc(command, unicode.IsSpace)
+	lineBreak := strings.IndexAny(command[len(trimmedRight):], "\r\n")
+	if lineBreak >= 0 {
+		// Keep spaces before the line ending, which may be escaped argument data.
+		command = command[:len(trimmedRight)+lineBreak]
+	}
 	if strings.TrimSpace(command) == "" {
-		return command, false
+		return original, false
+	}
+	// shortcut: leave multiline scripts unchanged until statement breaks can be preserved.
+	trailingEscapes := len(command) - len(strings.TrimRight(command, string(escape)))
+	if strings.ContainsAny(command, "\r\n") || (lineBreak >= 0 && trailingEscapes%2 == 1) {
+		return original, false
 	}
 
-	parts := splitCommandChain(command)
+	parts := splitCommandChain(command, escape)
+	// shortcut: leave Windows chains unchanged until their directory and environment can be tracked.
+	if runtime.GOOS == "windows" {
+		segments := 0
+		for _, part := range parts {
+			segment := strings.TrimSpace(part.text)
+			if !part.isSeparator && segment != "" && !strings.HasPrefix(segment, "#") {
+				segments++
+			}
+		}
+		if segments > 1 {
+			return original, false
+		}
+	}
 	changed := false
 	for i := range parts {
 		if parts[i].isSeparator {
 			continue
 		}
 
-		rewritten, partChanged := rewriteSegment(parts[i].text)
+		rewritten, partChanged := rewriteSegment(parts[i].text, executable, lookup, escape)
 		if partChanged {
 			parts[i].text = rewritten
 			changed = true
@@ -35,37 +125,78 @@ func ShellCommand(command string) (string, bool) {
 	}
 
 	if !changed {
-		return command, false
+		return original, false
 	}
 
-	return joinCommandChain(parts), true
+	return joinCommandChain(parts, escape), true
 }
 
-func rewriteSegment(segment string) (string, bool) {
-	trimmed := strings.TrimSpace(segment)
+func rewriteSegment(segment, executable, lookup string, escape byte) (string, bool) {
+	trimmed := trimShellSpace(segment)
+	unchanged, leading := trimmed, ""
+	if escape == '`' {
+		trimmed = strings.TrimLeftFunc(segment, unicode.IsSpace)
+		unchanged, leading = segment, segment[:len(segment)-len(trimmed)]
+	}
 	if trimmed == "" || strings.Contains(trimmed, "|") {
-		return trimmed, false
+		return unchanged, false
 	}
 
-	envPrefix, remainder := splitEnvPrefix(trimmed)
-
-	if gradleCheckPattern.MatchString(remainder) {
-		return combineSegment(envPrefix, "command -v build-brief"), true
+	envPrefix, remainder := "", trimmed
+	checkPattern, commandPattern := gradleCheckPattern, gradleCommandPattern
+	if escape == '`' {
+		checkPattern, commandPattern = powerShellGradleCheckPattern, powerShellGradleCommandPattern
+	} else {
+		envPrefix, remainder = splitEnvPrefix(trimmed)
+		if runtime.GOOS == "windows" && envPrefix != "" {
+			return unchanged, false
+		}
 	}
 
-	matches := gradleCommandPattern.FindStringSubmatch(remainder)
-	if matches == nil {
-		return trimmed, false
+	isCheck := checkPattern.MatchString(remainder)
+	matches := commandPattern.FindStringSubmatch(remainder)
+	if !isCheck && matches == nil {
+		return unchanged, false
 	}
 
-	rewritten := "build-brief"
-	gradleExecutable := strings.Fields(remainder)[0]
+	fields := strings.Fields(remainder)
+	gradleExecutable := fields[0]
+	if isCheck {
+		gradleExecutable = fields[len(fields)-1]
+	}
+	// shortcut: leave batch launchers unchanged until the runner supports their interpreter.
+	resolved := gradleExecutable
+	if runtime.GOOS == "windows" {
+		// Keep candidates rejected by the runner, including exec.ErrDot, unchanged.
+		if path, err := exec.LookPath(gradleExecutable); path != "" {
+			if err != nil {
+				return unchanged, false
+			}
+			resolved = path
+		}
+	}
+	if ext := strings.ToLower(filepath.Ext(resolved)); ext == ".bat" || ext == ".cmd" {
+		return unchanged, false
+	}
+	// The runner requires an explicit path to exist without adding a PATHEXT suffix.
+	if runtime.GOOS == "windows" && strings.ContainsAny(gradleExecutable, `/\`) &&
+		filepath.Ext(gradleExecutable) == "" && filepath.Ext(resolved) != "" {
+		return unchanged, false
+	}
+	if isCheck {
+		return leading + combineSegment(envPrefix, lookup), true
+	}
+	rewritten := executable
 	rewritten += " " + gradleExecutable
-	if rest := strings.TrimSpace(matches[1]); rest != "" {
+	rest := matches[1]
+	if escape != '`' {
+		rest = trimShellSpace(rest)
+	}
+	if rest != "" {
 		rewritten += " " + rest
 	}
 
-	return combineSegment(envPrefix, rewritten), true
+	return leading + combineSegment(envPrefix, rewritten), true
 }
 
 func combineSegment(prefix, command string) string {
@@ -95,10 +226,20 @@ func splitEnvPrefix(segment string) (string, string) {
 	}
 
 	if consumed == 0 {
-		return "", strings.TrimSpace(segment)
+		return "", trimShellSpace(segment)
 	}
 
-	return strings.TrimSpace(segment[:consumed]), strings.TrimSpace(segment[consumed:])
+	return strings.TrimSpace(segment[:consumed]), trimShellSpace(segment[consumed:])
+}
+
+// trimShellSpace preserves trailing whitespace when Bash escapes its first character.
+func trimShellSpace(text string) string {
+	end := len(strings.TrimRightFunc(text, unicode.IsSpace))
+	escapes := end - len(strings.TrimRight(text[:end], `\`))
+	if escapes%2 == 1 && end < len(text) {
+		end = len(text)
+	}
+	return strings.TrimLeftFunc(text[:end], unicode.IsSpace)
 }
 
 func skipShellWhitespace(text string, index int) int {
@@ -177,30 +318,41 @@ func isEnvVarName(name string) bool {
 	return true
 }
 
-func joinCommandChain(parts []part) string {
+func joinCommandChain(parts []part, escape byte) string {
 	var builder strings.Builder
 	for _, part := range parts {
+		if escape == '`' {
+			builder.WriteString(part.text)
+			continue
+		}
 		if builder.Len() > 0 {
 			builder.WriteByte(' ')
 		}
-		builder.WriteString(strings.TrimSpace(part.text))
+		builder.WriteString(trimShellSpace(part.text))
 	}
 	return builder.String()
 }
 
-func splitCommandChain(command string) []part {
+func splitCommandChain(command string, escape byte) []part {
 	var parts []part
 	var builder strings.Builder
 	inSingleQuote := false
 	inDoubleQuote := false
 	escaped := false
+	atTokenStart := true
+	afterRedirection := false
+	stopParsing := false
 
 	flushSegment := func() {
-		text := strings.TrimSpace(builder.String())
+		text := builder.String()
+		if escape != '`' {
+			text = trimShellSpace(text)
+		}
 		builder.Reset()
 		if text != "" {
-			parts = append(parts, part{text: text})
+			parts = append(parts, part{text: text, stopParsing: stopParsing})
 		}
+		stopParsing = false
 	}
 
 	for i := 0; i < len(command); i++ {
@@ -209,13 +361,30 @@ func splitCommandChain(command string) []part {
 		if escaped {
 			builder.WriteByte(ch)
 			escaped = false
+			atTokenStart = false
+			afterRedirection = false
 			continue
 		}
 
+		// shortcut: leave compound syntax unchanged until its nested grammar is parsed.
+		if !inSingleQuote {
+			if ch == '$' && i+1 < len(command) {
+				next := command[i+1]
+				if strings.ContainsRune("([{", rune(next)) || (!inDoubleQuote && strings.ContainsRune(`'"`, rune(next))) {
+					return nil
+				}
+			}
+			if (escape == '\\' && ch == '`') || (!inDoubleQuote && (strings.ContainsRune("(){}", rune(ch)) || strings.HasPrefix(command[i:], "<#") || (atTokenStart && strings.HasPrefix(command[i:], "[[")))) {
+				return nil
+			}
+		}
+
 		switch ch {
-		case '\\':
+		case escape:
 			escaped = !inSingleQuote
 			builder.WriteByte(ch)
+			atTokenStart = false
+			afterRedirection = false
 			continue
 		case '\'':
 			if !inDoubleQuote {
@@ -228,9 +397,21 @@ func splitCommandChain(command string) []part {
 		}
 
 		if !inSingleQuote && !inDoubleQuote {
+			if ch == '#' && atTokenStart {
+				builder.WriteString(command[i:])
+				break
+			}
+			if escape == '`' && atTokenStart && strings.HasPrefix(command[i:], "--%") &&
+				(i+3 == len(command) || strings.ContainsRune(" \t", rune(command[i+3]))) {
+				stopParsing = true
+				builder.WriteString(command[i:])
+				break
+			}
 			if ch == ';' {
 				flushSegment()
 				parts = append(parts, part{text: ";", isSeparator: true})
+				atTokenStart = true
+				afterRedirection = false
 				continue
 			}
 			if i+1 < len(command) {
@@ -239,18 +420,26 @@ func splitCommandChain(command string) []part {
 					flushSegment()
 					parts = append(parts, part{text: "&&", isSeparator: true})
 					i++
+					atTokenStart = true
 					continue
 				}
 				if ch == '|' && next == '|' {
 					flushSegment()
 					parts = append(parts, part{text: "||", isSeparator: true})
 					i++
+					atTokenStart = true
 					continue
 				}
+			}
+			if runtime.GOOS == "windows" && ch == '&' && !afterRedirection &&
+				(i+1 == len(command) || command[i+1] != '>') && strings.TrimSpace(builder.String()) != "" {
+				return nil
 			}
 		}
 
 		builder.WriteByte(ch)
+		atTokenStart = !inSingleQuote && !inDoubleQuote && strings.ContainsRune(" \t&|", rune(ch))
+		afterRedirection = !inSingleQuote && !inDoubleQuote && (ch == '>' || ch == '<')
 	}
 
 	flushSegment()

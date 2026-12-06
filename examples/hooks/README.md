@@ -3,6 +3,33 @@
 Hooks are useful as optional adoption helpers, but they are still secondary to the
 direct `build-brief` executable and instruction-file guidance.
 
+Managed hooks use the canonical absolute path of the binary running
+`build-brief --global`. Run it from an installation you trust and intend to keep.
+Rerun `--global` after moving the binary, switching installations, or a
+package-manager upgrade that removes the registered version. This refreshes the
+registered path and Codex's trust hash.
+
+Claude Code and Copilot launch the binary directly with an argument array.
+Codex uses a quoted shell command; on Windows, installation rejects paths with
+`%` or `!` because `cmd.exe` can expand them. Generated replacement commands use
+the running binary's absolute path, including when a command overrides `PATH`.
+Codex's hook prints separate Bash and PowerShell executable prefixes because its
+payload does not identify the tool shell.
+Multiline scripts, substitutions, compound expressions, and block comments remain
+unchanged. Batch executable segments remain unchanged because the runner does
+not launch batch scripts through a command interpreter. On Windows this also
+applies when the executable resolves to a `.bat` or `.cmd` file through `PATH`.
+Windows chains and environment-prefixed commands remain unchanged because earlier
+segments can change the directory or environment used to resolve the launcher.
+Explicit Windows wrapper paths that rely on an inferred executable suffix also
+remain unchanged, matching the runner's literal-path resolution.
+When a bare Windows name can refer to a current-directory batch launcher, the
+hook leaves it unchanged because the payload does not identify the tool shell.
+Hook diagnostics show only the build-brief executable, keeping command arguments
+out of the output to protect credentials.
+Codex only blocks a PowerShell-only match
+when a native Windows wrapper path makes the command unambiguous.
+
 Recommended use of hooks:
 
 - remind agents to prefer `build-brief` over raw `gradle`
@@ -38,9 +65,10 @@ registers it with:
 copilot plugin install <local-plugin-path>
 ```
 
-That plugin uses a `preToolUse` hook to inspect Bash commands, block routine raw
-Gradle usage including chained segments such as `gradle test && gradle check`,
-and suggest the `build-brief rewrite ...` result instead.
+That plugin uses a `preToolUse` hook that runs `build-brief hook copilot` to
+inspect Bash commands, block routine raw Gradle usage including chained segments
+such as `gradle test && gradle check`, and suggest the `build-brief rewrite ...`
+result instead.
 
 Like Codex and Claude Code, this is a guardrail rather than an in-place command
 rewriter, so the plugin blocks and suggests instead of mutating the original
@@ -57,17 +85,14 @@ runtime behavior is still different from OpenCode: it can block a Bash command
 and suggest the replacement, but it cannot transparently mutate the command and
 continue in place the way the OpenCode plugin can.
 
-Example files live here:
+For a manual setup, merge the `PreToolUse` snippet from
+`examples/hooks/claude-code/settings.json` into your Claude Code settings. It
+runs `build-brief hook claude`. Replace `build-brief` in the snippet with the
+absolute path to your binary so the hook runs that installation. The `args`
+array passes `hook claude` directly without shell quoting.
 
-- `examples/hooks/claude-code/pretooluse-build-brief.sh`
-- `examples/hooks/claude-code/settings.json`
-
-Recommended setup:
-
-1. copy the script to `.claude/hooks/pretooluse-build-brief.sh`
-2. make it executable
-3. merge the `PreToolUse` snippet from `examples/hooks/claude-code/settings.json`
-   into your Claude Code settings
+The managed installer also updates existing Claude plugins to refresh their
+cached hooks.
 
 The example hook and the managed Claude plugin both block routine raw Gradle
 commands, including chained segments such as `gradle test && gradle check`, and
@@ -87,9 +112,9 @@ The managed `build-brief --global` Codex App & CLI integration therefore install
 - a cached installed copy under the Codex plugin cache
 - `config.toml` updates that enable `hooks`, enable plugin-bundled hooks with `plugin_hooks`, pre-trust the installed build-brief hook, remove deprecated `codex_hooks`, and turn the plugin on
 
-That managed hook blocks routine raw Gradle commands, including chained segments
-such as `gradle test && gradle check`, and suggests the `build-brief rewrite ...`
-result instead.
+That managed hook runs `build-brief hook codex`. It blocks routine raw Gradle
+commands, including chained segments such as `gradle test && gradle check`, and
+suggests the `build-brief rewrite ...` result instead.
 
 ## Pi Coding Agent
 
