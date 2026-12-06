@@ -266,11 +266,14 @@ alongside the AGENTS integration when Codex is detected. It uses `hooks` plus
 plugin-bundled hooks, pre-trusts the installed build-brief hook, and removes the
 deprecated `codex_hooks` flag if present.
 For OpenCode, `build-brief --global` installs a managed plugin that rewrites
-routine Gradle commands, plus the `AGENTS.md` guidance, when OpenCode is detected.
-For Pi Coding Agent, `build-brief --global` installs a managed Pi extension plus
-the `AGENTS.md` guidance when Pi is detected.
-For Gemini CLI, `build-brief --global` adds the guidance to `~/.gemini/GEMINI.md`
-when Gemini CLI is detected.
+routine Gradle commands when OpenCode is detected. It also adds the guidance to
+`~/.config/opencode/AGENTS.md` or `~/.opencode/AGENTS.md` if one of them exists.
+For Pi Coding Agent, `build-brief --global` installs a managed Pi extension when
+Pi is detected. It also adds the guidance to `~/.pi/agent/AGENTS.md` if that file
+exists.
+For Gemini CLI, `build-brief --global` adds the guidance to an existing
+`~/.gemini/GEMINI.md` when Gemini CLI is detected. Gemini CLI has no plugin, so
+create that file before you run `build-brief --global`.
 
 If your agent tool supports `AGENTS.md` or an instructions file, a simple default rule is:
 
