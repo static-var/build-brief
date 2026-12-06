@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"build-brief/internal/rewrite"
@@ -20,7 +23,9 @@ const (
 	Copilot = "copilot"
 )
 
-const denyReason = "Routine Gradle command or chain intercepted by build-brief. Use: "
+const denyReason = "Routine Gradle command or chain intercepted by build-brief. Insert the following executable before supported Gradle executables, keeping the original arguments and shell operators. Leave pipeline segments and batch launchers unchanged. For availability checks, look up this executable instead of Gradle. Use the quoting for your tool shell. Command text is omitted to protect credentials.\n"
+
+var executable = os.Executable
 
 // Agents lists the supported agent names.
 func Agents() []string {
@@ -52,32 +57,57 @@ func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !ok || strings.TrimSpace(command) == "" {
 		return 0
 	}
-	rewritten, changed := rewrite.ShellCommand(command)
-	if !changed {
+	binary, resolveErr := executable()
+	if resolveErr != nil && filepath.IsAbs(os.Args[0]) {
+		// An absolute launch path validates this exact executable without searching PATH.
+		binary, resolveErr = exec.LookPath(os.Args[0])
+	}
+	_, changed := rewrite.ShellCommandWithExecutable(command, binary)
+	var powerShellChanged bool
+	if agent == Codex {
+		_, powerShellChanged = rewrite.PowerShellCommandWithExecutable(command, binary)
+		if changed && !powerShellChanged && rewrite.HasPowerShellStopParsing(command) {
+			// The unidentified tool shell may treat Bash-looking commands as PowerShell literal data.
+			return 0
+		}
+		if powerShellChanged && !changed && !rewrite.HasNativeWindowsWrapper(command) {
+			powerShellChanged = false
+		}
+	}
+	if !changed && !powerShellChanged {
 		return 0
 	}
+	// Render only the executable; original command text can contain credentials.
+	reason := denyReason + "Bash:\n  " + rewrite.ShellExecutable(binary)
+	if agent == Codex {
+		reason += "\nPowerShell:\n  " + rewrite.PowerShellExecutable(binary)
+	}
+	if resolveErr != nil {
+		reason = "Routine Gradle command intercepted by build-brief, but its executable path is unavailable. Reinstall build-brief and rerun --global before retrying."
+	}
 
+	var output any
 	switch agent {
 	case Claude:
-		writeJSON(stdout, map[string]any{
+		output = map[string]any{
 			"hookSpecificOutput": map[string]any{
 				"hookEventName":            "PreToolUse",
 				"permissionDecision":       "deny",
-				"permissionDecisionReason": denyReason + rewritten,
+				"permissionDecisionReason": reason,
 			},
-		})
+		}
 	case Copilot:
-		writeJSON(stdout, map[string]any{
+		output = map[string]any{
 			"permissionDecision":       "deny",
-			"permissionDecisionReason": denyReason + rewritten,
-		})
+			"permissionDecisionReason": reason,
+		}
 	case Codex:
 		// Codex blocks the tool call on exit code 2 and shows stderr to the agent.
-		fmt.Fprintf(stderr, "[build-brief] Codex blocked a routine Gradle command or chain.\n"+
-			"[build-brief] Use this instead:\n\n"+
-			"  %s\n\n"+
-			"This Codex PreToolUse hook can block and suggest a safer replacement,\n"+
-			"but it cannot transparently rewrite and continue in place.\n", rewritten)
+		fmt.Fprintln(stderr, "[build-brief] "+reason)
+		return 2
+	}
+	if err := writeJSON(stdout, output); err != nil {
+		fmt.Fprintf(stderr, "build-brief: write hook denial: %v\n", err)
 		return 2
 	}
 	return 0
@@ -113,7 +143,7 @@ func copilotCommand(payload []byte) (string, bool) {
 		return "", false
 	}
 	toolName, _ := input["toolName"].(string)
-	if !strings.EqualFold(toolName, "bash") {
+	if strings.ToLower(toolName) != "bash" {
 		return "", false
 	}
 	toolArgs, _ := input["toolArgs"].(string)
@@ -125,9 +155,9 @@ func copilotCommand(payload []byte) (string, bool) {
 	return command, ok
 }
 
-func writeJSON(w io.Writer, value any) {
+func writeJSON(w io.Writer, value any) error {
 	encoder := json.NewEncoder(w)
 	// Keep shell operators such as && readable instead of escaping them as \u0026.
 	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(value)
+	return encoder.Encode(value)
 }

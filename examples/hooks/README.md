@@ -3,9 +3,32 @@
 Hooks are useful as optional adoption helpers, but they are still secondary to the
 direct `build-brief` executable and instruction-file guidance.
 
-Managed Claude Code, Codex, and Copilot hooks use the quoted absolute path of
-the binary running `build-brief --global`. Rerun `--global` after moving that
-binary or switching installations.
+Managed hooks use the canonical absolute path of the binary running
+`build-brief --global`. Run it from an installation you trust and intend to keep.
+Rerun `--global` after moving the binary, switching installations, or a
+package-manager upgrade that removes the registered version. This refreshes the
+registered path and Codex's trust hash.
+
+Claude Code and Copilot launch the binary directly with an argument array.
+Codex uses a quoted shell command; on Windows, installation rejects paths with
+`%` or `!` because `cmd.exe` can expand them. Generated replacement commands use
+the running binary's absolute path, including when a command overrides `PATH`.
+Codex's hook prints separate Bash and PowerShell executable prefixes because its
+payload does not identify the tool shell.
+Multiline scripts, substitutions, compound expressions, and block comments remain
+unchanged. Batch executable segments remain unchanged because the runner does
+not launch batch scripts through a command interpreter. On Windows this also
+applies when the executable resolves to a `.bat` or `.cmd` file through `PATH`.
+Windows chains and environment-prefixed commands remain unchanged because earlier
+segments can change the directory or environment used to resolve the launcher.
+Explicit Windows wrapper paths that rely on an inferred executable suffix also
+remain unchanged, matching the runner's literal-path resolution.
+When a bare Windows name can refer to a current-directory batch launcher, the
+hook leaves it unchanged because the payload does not identify the tool shell.
+Hook diagnostics show only the build-brief executable, keeping command arguments
+out of the output to protect credentials.
+Codex only blocks a PowerShell-only match
+when a native Windows wrapper path makes the command unambiguous.
 
 Recommended use of hooks:
 
@@ -65,7 +88,8 @@ continue in place the way the OpenCode plugin can.
 For a manual setup, merge the `PreToolUse` snippet from
 `examples/hooks/claude-code/settings.json` into your Claude Code settings. It
 runs `build-brief hook claude`. Replace `build-brief` in the snippet with the
-quoted absolute path to your binary so the hook runs that installation.
+absolute path to your binary so the hook runs that installation. The `args`
+array passes `hook claude` directly without shell quoting.
 
 The managed installer also updates existing Claude plugins to refresh their
 cached hooks.

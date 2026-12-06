@@ -797,7 +797,7 @@ func installClaudePlugin(tool DetectedTool) (string, error) {
 	if strings.TrimSpace(tool.DetectedBinary) == "" {
 		return "", errors.New("claude binary not found in PATH")
 	}
-	command, err := hookCommand(hook.Claude)
+	binary, err := hookExecutable()
 	if err != nil {
 		return "", err
 	}
@@ -810,10 +810,10 @@ func installClaudePlugin(tool DetectedTool) (string, error) {
 	marketplaceRoot := filepath.Join(home, ".claude", "marketplaces", "build-brief")
 	pluginRoot := filepath.Join(marketplaceRoot, "plugins", "build-brief")
 
-	if err := writeJSONFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"), claudePluginManifest(command)); err != nil {
+	if err := writeJSONFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"), claudePluginManifest(binary)); err != nil {
 		return "", err
 	}
-	if err := writeJSONFile(filepath.Join(pluginRoot, "hooks", "hooks.json"), claudePluginHooksConfig(command)); err != nil {
+	if err := writeJSONFile(filepath.Join(pluginRoot, "hooks", "hooks.json"), claudePluginHooksConfig(binary)); err != nil {
 		return "", err
 	}
 	// Earlier versions ran this script from the hook; the hook now calls build-brief directly.
@@ -836,7 +836,7 @@ func installCopilotPlugin(tool DetectedTool) (string, error) {
 	if strings.TrimSpace(tool.DetectedBinary) == "" {
 		return "", errors.New("copilot binary not found in PATH")
 	}
-	command, err := hookCommand(hook.Copilot)
+	binary, err := hookExecutable()
 	if err != nil {
 		return "", err
 	}
@@ -850,7 +850,7 @@ func installCopilotPlugin(tool DetectedTool) (string, error) {
 	if err := writeJSONFile(filepath.Join(sourceDir, "plugin.json"), copilotPluginManifest()); err != nil {
 		return "", err
 	}
-	if err := writeJSONFile(filepath.Join(sourceDir, "hooks.json"), copilotHooksConfig(command)); err != nil {
+	if err := writeJSONFile(filepath.Join(sourceDir, "hooks.json"), copilotHooksConfig(binary)); err != nil {
 		return "", err
 	}
 
@@ -862,7 +862,11 @@ func installCopilotPlugin(tool DetectedTool) (string, error) {
 }
 
 func installCodexPlugin(tool DetectedTool) (string, error) {
-	command, err := hookCommand(hook.Codex)
+	binary, err := hookExecutable()
+	if err != nil {
+		return "", err
+	}
+	command, err := hookCommand(binary, hook.Codex)
 	if err != nil {
 		return "", err
 	}
@@ -951,7 +955,7 @@ func piExtensionSource() string {
 		``,
 		`    if (result.code !== 0) return;`,
 		``,
-		`    const rewritten = result.stdout.trim();`,
+		`    const rewritten = result.stdout.replace(/\n$/, "");`,
 		`    if (rewritten === "" || rewritten === command) return;`,
 		``,
 		`    event.input.command = rewritten;`,
@@ -998,8 +1002,8 @@ func openCodePluginSource() string {
 		`        const result = await $` + "`build-brief rewrite ${command}`" + `.quiet().nothrow()`,
 		`        if (result.exitCode !== 0) return`,
 		``,
-		`        const rewritten = String(result.stdout).trim()`,
-		`        if (rewritten && rewritten !== command.trim()) {`,
+		`        const rewritten = String(result.stdout).replace(/\n$/, "")`,
+		`        if (rewritten && rewritten !== command) {`,
 		`          ;(args as Record<string, unknown>).command = rewritten`,
 		`        }`,
 		`      } catch {`,
@@ -1071,14 +1075,16 @@ func copilotPluginManifest() map[string]any {
 	}
 }
 
-func copilotHooksConfig(command string) map[string]any {
+func copilotHooksConfig(binary string) map[string]any {
+	// Exec form bypasses both platform shells: https://docs.github.com/en/copilot/reference/hooks-reference.
 	return map[string]any{
 		"version": 1,
 		"hooks": map[string]any{
 			"preToolUse": []any{
 				map[string]any{
 					"type":       "command",
-					"bash":       command,
+					"exec":       binary,
+					"args":       []string{"hook", hook.Copilot},
 					"timeoutSec": 30,
 				},
 			},
@@ -1095,9 +1101,9 @@ func claudePluginRef() string {
 	return claudePluginName + "@" + claudeMarketplaceName
 }
 
-func claudePluginManifest(command string) map[string]any {
+func claudePluginManifest(binary string) map[string]any {
 	// Include the command so moving the binary refreshes Claude's cached hook.
-	commandHash := sha256.Sum256([]byte(command))
+	commandHash := sha256.Sum256([]byte(binary))
 	return map[string]any{
 		"name":        claudePluginName,
 		"version":     fmt.Sprintf("1.1.0+%x", commandHash[:8]),
@@ -1129,7 +1135,8 @@ func claudePluginMarketplace() map[string]any {
 	}
 }
 
-func claudePluginHooksConfig(command string) map[string]any {
+func claudePluginHooksConfig(binary string) map[string]any {
+	// args selects exec form: https://code.claude.com/docs/en/hooks#exec-form-and-shell-form.
 	return map[string]any{
 		"description": "build-brief guardrail hooks",
 		"hooks": map[string]any{
@@ -1139,7 +1146,8 @@ func claudePluginHooksConfig(command string) map[string]any {
 					"hooks": []any{
 						map[string]any{
 							"type":          "command",
-							"command":       command,
+							"command":       binary,
+							"args":          []string{"hook", hook.Claude},
 							"timeout":       30,
 							"statusMessage": "Checking Bash command for build-brief",
 						},
@@ -1199,13 +1207,27 @@ func codexHooksConfig(command string) map[string]any {
 	}
 }
 
-func hookCommand(agent string) (string, error) {
+func hookExecutable() (string, error) {
 	binary, err := executable()
 	if err != nil {
 		return "", fmt.Errorf("resolve build-brief executable: %w", err)
 	}
-	// POSIX shells expand these characters inside double quotes; cmd needs the native path.
-	if runtime.GOOS != "windows" {
+	// Pin the current installation; upgrades that move it require rerunning --global.
+	binary, err = filepath.EvalSymlinks(binary)
+	if err != nil {
+		return "", fmt.Errorf("resolve build-brief executable: %w", err)
+	}
+	return filepath.Abs(binary)
+}
+
+func hookCommand(binary, agent string) (string, error) {
+	if runtime.GOOS == "windows" {
+		// Codex adds the outer cmd.exe /c quotes and preserves the executable's inner pair.
+		// https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/hooks/src/engine/command_runner.rs#L469-L471
+		if strings.ContainsAny(binary, "%!") {
+			return "", fmt.Errorf("Codex hook cannot use an executable path containing %% or !: %s", binary)
+		}
+	} else {
 		binary = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(binary)
 	}
 	return `"` + binary + `" hook ` + agent, nil

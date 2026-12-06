@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "build-brief hook claude"
+            "command": "build-brief",
+            "args": ["hook", "claude"]
           }
         ]
       }

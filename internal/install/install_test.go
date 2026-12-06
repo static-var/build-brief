@@ -55,12 +55,9 @@ func TestClaudePluginInstallRefreshesCache(t *testing.T) {
 }
 
 func TestHookCommandQuotesExecutable(t *testing.T) {
-	original := executable
-	t.Cleanup(func() { executable = original })
-	binary := filepath.Join(t.TempDir(), "build brief & tools", "build-brief")
-	executable = func() (string, error) { return binary, nil }
+	binary := filepath.Join(string(filepath.Separator), "build brief & tools", "build-brief")
 	for _, agent := range []string{"claude", "codex", "copilot"} {
-		command, err := hookCommand(agent)
+		command, err := hookCommand(binary, agent)
 		if want := `"` + binary + `" hook ` + agent; err != nil || command != want {
 			t.Fatalf("command = %q, %v; want %q", command, err, want)
 		}
@@ -70,7 +67,7 @@ func TestHookCommandQuotesExecutable(t *testing.T) {
 		if err := os.Symlink("/bin/echo", binary); err != nil {
 			t.Fatal(err)
 		}
-		command, err := hookCommand("claude")
+		command, err := hookCommand(binary, "claude")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,10 +76,13 @@ func TestHookCommandQuotesExecutable(t *testing.T) {
 		if output, err := cmd.CombinedOutput(); err != nil || string(output) != "hook claude\n" {
 			t.Fatalf("quoted command failed: %s, %v", output, err)
 		}
-	}
-	executable = func() (string, error) { return "", errors.New("unavailable") }
-	if _, err := hookCommand("codex"); err == nil {
-		t.Fatal("expected executable resolution error")
+	} else {
+		for _, name := range []string{`C:\tools\%PATH%\build-brief.exe`, `C:\tools\!PATH!\build-brief.exe`} {
+			binary = name
+			if _, err := hookCommand(binary, "codex"); err == nil {
+				t.Fatalf("accepted expanding cmd path: %s", name)
+			}
+		}
 	}
 }
 
@@ -91,6 +91,80 @@ func TestCodexHookHashUsesUnescapedPath(t *testing.T) {
 	want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(identity)))
 	if got := codexPreToolUseHookHash(`"/opt/tools & bins/build-brief" hook codex`); got != want {
 		t.Fatalf("hash = %q, want %q", got, want)
+	}
+}
+
+func TestHookExecutablePinsCanonicalPath(t *testing.T) {
+	original := executable
+	t.Cleanup(func() { executable = original })
+	dir := t.TempDir()
+	versioned := filepath.Join(dir, "Cellar", "build-brief", "1.0", "build-brief")
+	if err := os.MkdirAll(filepath.Dir(versioned), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(versioned, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(versioned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := filepath.Join(dir, "bin")
+	if err := os.Mkdir(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	name := "build-brief"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	stable := filepath.Join(binDir, name)
+	if err := os.Symlink(versioned, stable); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	executable = func() (string, error) { return stable, nil }
+	if got, err := hookExecutable(); err != nil || got != want {
+		t.Fatalf("executable = %q, %v; want canonical path %q", got, err, want)
+	}
+	executable = func() (string, error) { return versioned, nil }
+	if err := os.Remove(stable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stable, []byte("older build-brief"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := hookExecutable(); err != nil || got != want {
+		t.Fatalf("used a different PATH executable: %q, %v", got, err)
+	}
+	executable = func() (string, error) { return "", errors.New("unavailable") }
+	if _, err := hookExecutable(); err == nil {
+		t.Fatal("expected executable resolution error")
+	}
+}
+
+func TestDirectHookConfigsPreserveExecutablePath(t *testing.T) {
+	const binary = `C:\tools & $HOME 'quoted' %PATH% !PATH!\build-brief.exe`
+	for agent, config := range map[string]map[string]any{
+		"claude": claudePluginHooksConfig(binary), "copilot": copilotHooksConfig(binary),
+	} {
+		var entry map[string]any
+		if agent == "claude" {
+			entry = config["hooks"].(map[string]any)["PreToolUse"].([]any)[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+			if entry["command"] != binary {
+				t.Fatalf("Claude changed executable path: %v", entry)
+			}
+		} else {
+			entry = config["hooks"].(map[string]any)["preToolUse"].([]any)[0].(map[string]any)
+			if entry["exec"] != binary || entry["bash"] != nil || entry["powershell"] != nil {
+				t.Fatalf("Copilot must run the executable directly: %v", entry)
+			}
+		}
+		if !reflect.DeepEqual(entry["args"], []string{"hook", agent}) {
+			t.Fatalf("%s: unexpected args: %v", agent, entry["args"])
+		}
 	}
 }
 
@@ -377,7 +451,7 @@ func TestInstallGlobalCreatesCopilotPluginWithoutInstructionsFile(t *testing.T) 
 	if !strings.Contains(string(hooksContent), `"preToolUse"`) {
 		t.Fatalf("expected preToolUse hook, got %q", string(hooksContent))
 	}
-	assertInstalledHookCommand(t, hooksContent, "bash", "copilot")
+	assertInstalledHookCommand(t, hooksContent, "exec", "copilot")
 }
 
 func TestInstallGlobalCreatesClaudePluginWithoutInstructionsFile(t *testing.T) {
@@ -587,7 +661,11 @@ func TestInstallGlobalCreatesCodexPluginWithoutAgentsFile(t *testing.T) {
 	if !strings.Contains(configText, `[hooks.state."build-brief@local-user-plugins:hooks.json:pre_tool_use:0:0"]`) {
 		t.Fatalf("expected trusted hook state entry, got %q", configText)
 	}
-	command, err := hookCommand("codex")
+	binary, err := hookExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := hookCommand(binary, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,16 +688,41 @@ func TestInstallGlobalCreatesCodexPluginWithoutAgentsFile(t *testing.T) {
 
 func assertInstalledHookCommand(t *testing.T, content []byte, key, agent string) {
 	t.Helper()
-	binary, err := os.Executable()
+	binary, err := hookExecutable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := json.Marshal(`"` + binary + `" hook ` + agent)
-	if err != nil {
+	var entry map[string]any
+	var config struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(content, &config); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), `"`+key+`": `+string(want)) {
-		t.Fatalf("expected absolute hook command %s, got %s", want, content)
+	if agent == "copilot" {
+		var entries []map[string]any
+		if err := json.Unmarshal(config.Hooks["preToolUse"], &entries); err != nil || len(entries) != 1 {
+			t.Fatalf("invalid Copilot hooks: %s, %v", content, err)
+		}
+		entry = entries[0]
+	} else {
+		var groups []struct{ Hooks []map[string]any }
+		if err := json.Unmarshal(config.Hooks["PreToolUse"], &groups); err != nil || len(groups) != 1 || len(groups[0].Hooks) != 1 {
+			t.Fatalf("invalid hook groups: %s, %v", content, err)
+		}
+		entry = groups[0].Hooks[0]
+	}
+	want := binary
+	if agent == "codex" {
+		want, err = hookCommand(binary, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if !reflect.DeepEqual(entry["args"], []any{"hook", agent}) {
+		t.Fatalf("unexpected hook arguments: %v", entry["args"])
+	}
+	if entry[key] != want {
+		t.Fatalf("expected hook command %q, got %v", want, entry[key])
 	}
 }
 
