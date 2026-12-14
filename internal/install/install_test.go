@@ -64,7 +64,8 @@ func TestHookCommandQuotesExecutable(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		binary = filepath.Join(t.TempDir(), "build brief & $HOME `echo injected` \"quoted\" \\ tools")
-		if err := os.Symlink("/bin/echo", binary); err != nil {
+		// A script avoids multicall echo binaries that reject an unexpected argv[0].
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		command, err := hookCommand(binary, "claude")
