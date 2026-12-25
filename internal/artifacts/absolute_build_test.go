@@ -211,6 +211,50 @@ func TestCaseVariantCheckoutMustBeDirectory(t *testing.T) {
 	}
 }
 
+func TestCheckoutAliasRejectsMovedParent(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("requires Unix directory renames")
+	}
+	base := t.TempDir()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parents := buildParents{{root: root, rel: "."}}
+	defer parents.close()
+	for _, name := range []string{"checkout", "child", "other/checkout"} {
+		if err := root.MkdirAll(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := root.Symlink("../checkout", "child/alias"); err != nil {
+		t.Skip(err)
+	}
+	info, err := root.Stat("child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parents.enter("child", info); err != nil {
+		t.Fatal(err)
+	}
+	c := newArtifactCollector(filepath.Join(base, "checkout"))
+	c.pinHints()
+	defer c.closeHints()
+	if !c.resolvesCheckout(parents, "alias") {
+		t.Fatal("rejected the original checkout alias")
+	}
+
+	if err := root.Rename("child", "other/child"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Mkdir("child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if c.resolvesCheckout(parents, "alias") {
+		t.Fatal("followed the old parent of the moved alias directory")
+	}
+}
+
 func TestReopenedBuildParentRejectsReplacement(t *testing.T) {
 	base := t.TempDir()
 	parent := filepath.Join(base, "parent")
