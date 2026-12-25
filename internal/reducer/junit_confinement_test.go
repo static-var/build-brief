@@ -18,7 +18,7 @@ func TestJUnitReportConfinement(t *testing.T) {
 			sibling := filepath.Join(build, "reports", "local.xml")
 			remote := filepath.Join(t.TempDir(), "outside.xml")
 			local := filepath.Join(project, "reports", "local.xml")
-			for _, path := range []string{sibling, local, remote} {
+			for _, path := range []string{sibling, local, remote, filepath.Join(project, "top.xml")} {
 				writeGeneratedFile(t, path, "<testsuite/>")
 			}
 			if err := os.MkdirAll(reports, 0755); err != nil {
@@ -28,7 +28,7 @@ func TestJUnitReportConfinement(t *testing.T) {
 			if err := os.Symlink(siblingTarget, filepath.Join(reports, "alias.xml")); err != nil {
 				t.Skip(err)
 			}
-			for name, target := range map[string]string{"local": local, "sibling": siblingTarget, "linked": "alias.xml", "external": remote} {
+			for name, target := range map[string]string{"local": local, "sibling": siblingTarget, "linked": "alias.xml", "external": remote, "root": filepath.Join("..", "..", "..", "..", "top.xml")} {
 				if err := os.Symlink(target, filepath.Join(reports, "TEST-"+name+".xml")); err != nil {
 					t.Skip(err)
 				}
@@ -49,8 +49,8 @@ func TestJUnitReportConfinement(t *testing.T) {
 			roots := &checkoutRoot{}
 			defer roots.close()
 			selection := selectJUnitReportFilesWithRoot(project, time.Now().Add(-time.Minute), false, inv, roots)
-			if selection.errorCount != 1 || len(selection.files) != 3 {
-				t.Fatalf("want three local reports and one error, got %+v", selection)
+			if selection.errorCount != 1 || len(selection.files) != 4 {
+				t.Fatalf("want four local reports and one error, got %+v", selection)
 			}
 			for _, path := range selection.files {
 				if filepath.Base(path) == "TEST-external.xml" {

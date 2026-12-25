@@ -158,10 +158,12 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 		}
 		report = rootedReport{root: c.project, rel: rel}
 		info, err := c.project.Lstat(rel)
+		if errors.Is(err, fs.ErrPermission) && verifiedParent && !filepath.IsAbs(target) {
+			rel = searchableLinkPath(link, target)
+			report.rel = rel
+			info, err = c.project.Lstat(rel)
+		}
 		if errors.Is(err, fs.ErrPermission) {
-			if verifiedParent && !filepath.IsAbs(target) {
-				rel = searchableLinkPath(link, target)
-			}
 			parent, name := filepath.Split(rel)
 			parent = strings.TrimSuffix(parent, string(filepath.Separator))
 			if parent == "" || parent != filepath.Clean(parent) || !filepath.IsLocal(parent) {
