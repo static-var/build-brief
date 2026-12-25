@@ -10,7 +10,7 @@ func (h *directHint) walkDir(displayPath string, visit fs.WalkDirFunc) error {
 	entry := hintEntry{fs.FileInfoToDirEntry(h.info), filepath.Base(displayPath)}
 	err := visit(displayPath, entry, h.openErr)
 	if h.openErr == nil && err == nil {
-		err = walkBundleDir(h.root, displayPath, entry, visit)
+		err = walkBundleDir(h.root, ".", displayPath, entry, visit)
 	}
 	if err == fs.SkipDir || err == fs.SkipAll {
 		return nil
@@ -18,25 +18,49 @@ func (h *directHint) walkDir(displayPath string, visit fs.WalkDirFunc) error {
 	return err
 }
 
-// Only "." passes through io/fs. Child names can contain arbitrary Unix bytes.
-func walkBundleDir(root *os.Root, path string, entry fs.DirEntry, visit fs.WalkDirFunc) error {
-	entries, err := fs.ReadDir(root.FS(), ".")
+type bundleChild struct {
+	entry fs.DirEntry
+	err   error
+}
+
+// Close each directory before descending. Only "." passes through io/fs,
+// so native Unix names remain valid even when they contain non-UTF-8 bytes.
+func readBundleChildren(root *os.Root, rel string, entry fs.DirEntry) ([]bundleChild, error) {
+	dir := root
+	if rel != "." {
+		expected, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		dir, err = openBundleDirectory(root, rel, expected)
+		if err != nil {
+			return nil, err
+		}
+		defer dir.Close()
+	}
+	entries, readErr := fs.ReadDir(dir.FS(), ".")
+	children := make([]bundleChild, len(entries))
+	for i, child := range entries {
+		info, err := dir.Lstat(child.Name())
+		if err == nil {
+			child = fs.FileInfoToDirEntry(info)
+		}
+		children[i] = bundleChild{child, err}
+	}
+	return children, readErr
+}
+
+func walkBundleDir(root *os.Root, rel, path string, entry fs.DirEntry, visit fs.WalkDirFunc) error {
+	children, err := readBundleChildren(root, rel, entry)
 	if err != nil {
 		if err := visit(path, entry, err); err != nil {
 			return err
 		}
 	}
-	for _, child := range entries {
-		next := filepath.Join(path, child.Name())
-		info, err := root.Lstat(child.Name())
-		if err != nil {
-			if err := visit(next, child, err); err != nil && err != fs.SkipDir {
-				return err
-			}
-			continue
-		}
-		item := fs.FileInfoToDirEntry(info)
-		if err := visit(next, item, nil); err != nil {
+	for _, child := range children {
+		item := child.entry
+		next := filepath.Join(path, item.Name())
+		if err := visit(next, item, child.err); err != nil {
 			if err != fs.SkipDir {
 				return err
 			}
@@ -45,17 +69,11 @@ func walkBundleDir(root *os.Root, path string, entry fs.DirEntry, visit fs.WalkD
 			}
 			continue
 		}
-		if !item.IsDir() {
+		if child.err != nil || !item.IsDir() || item.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
-		dir, err := openBundleDirectory(root, child.Name(), info)
-		if err != nil {
-			err = visit(next, item, err)
-		} else {
-			err = walkBundleDir(dir, next, item, visit)
-			_ = dir.Close()
-		}
-		if err != nil && err != fs.SkipDir {
+		childRel := filepath.Join(rel, item.Name())
+		if err := walkBundleDir(root, childRel, next, item, visit); err != nil && err != fs.SkipDir {
 			return err
 		}
 	}
@@ -69,7 +87,11 @@ func openBundleDirectory(parent *os.Root, name string, expected fs.FileInfo) (*o
 	}
 	actual, err := child.Stat(".")
 	if err == nil && os.SameFile(expected, actual) {
-		return child, nil
+		var current fs.FileInfo
+		current, err = parent.Lstat(name)
+		if err == nil && current.IsDir() && current.Mode()&fs.ModeSymlink == 0 && os.SameFile(current, actual) {
+			return child, nil
+		}
 	}
 	_ = child.Close()
 	if err != nil {
