@@ -22,11 +22,11 @@ const (
 )
 
 type Command struct {
-	Executable   string   `json:"executable"`
-	Args         []string `json:"args"`
-	ProjectDir   string   `json:"project_dir"`
-	ProjectAlias string   `json:"-"`
-	Source       Source   `json:"source"`
+	Executable     string   `json:"executable"`
+	Args           []string `json:"args"`
+	ProjectDir     string   `json:"project_dir"`
+	ProjectAliases []string `json:"-"`
+	Source         Source   `json:"source"`
 }
 
 type StableArgsOptions struct {
@@ -34,8 +34,8 @@ type StableArgsOptions struct {
 }
 
 type Project struct {
-	Dir   string
-	Alias string
+	Dir     string
+	Aliases []string
 }
 
 func ResolveProjectDir(path string) (string, error) {
@@ -65,20 +65,20 @@ func ResolveProject(path string) (Project, error) {
 	if err != nil {
 		return Project{}, err
 	}
+	// An absolute JUnit link can use the original path even when the
+	// cleaned path also identifies the checkout.
+	project := Project{Dir: clean, Aliases: []string{path}}
 	named, err := os.Lstat(clean)
 	if err == nil && named.IsDir() && os.SameFile(actual, named) {
-		return Project{Dir: clean}, nil
+		return project, nil
 	}
-	// Absolute report links can use the original spelling. Prefer a
-	// terminal symlink only when its cleaned name still names this checkout.
-	alias := path
 	if err == nil && named.Mode()&os.ModeSymlink != 0 {
 		if target, err := os.Stat(clean); err == nil && os.SameFile(actual, target) {
-			alias = clean
+			project.Aliases = append(project.Aliases, clean)
 		}
 	}
-	dir, err := filepath.EvalSymlinks(path)
-	return Project{Dir: dir, Alias: alias}, err
+	project.Dir, err = filepath.EvalSymlinks(path)
+	return project, err
 }
 
 func Resolve(projectDir, explicitPath, invocation string) (Command, error) {
@@ -91,7 +91,7 @@ func Resolve(projectDir, explicitPath, invocation string) (Command, error) {
 
 func (p Project) Resolve(explicitPath, invocation string) (Command, error) {
 	cmd, err := resolveCommand(p.Dir, explicitPath, invocation)
-	cmd.ProjectAlias = p.Alias
+	cmd.ProjectAliases = p.Aliases
 	return cmd, err
 }
 

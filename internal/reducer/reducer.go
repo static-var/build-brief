@@ -1122,7 +1122,7 @@ func enrichWithJUnitResults(command gradle.Command, result runner.Result, invoca
 		return
 	}
 	projectDir := command.ProjectDir
-	root := &checkoutRoot{alias: command.ProjectAlias}
+	root := &checkoutRoot{aliases: command.ProjectAliases}
 	defer root.close()
 	selection := selectJUnitReportFilesWithRoot(projectDir, result.StartTime, summary.Success && shouldFallbackToAvailableJUnitReports(invocation), invocation, root)
 	metadata := &JUnitScanMetadata{

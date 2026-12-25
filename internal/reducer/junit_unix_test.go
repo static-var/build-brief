@@ -123,6 +123,56 @@ func TestJUnitCheckoutAliasAfterParentStep(t *testing.T) {
 	t.Run("nested", func(t *testing.T) { testCheckoutAliasAfterParentStep(t, true) })
 }
 
+func TestJUnitRetainsOriginalAndCleanCheckoutPaths(t *testing.T) {
+	for _, name := range []string{"project", "alias"} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			project := filepath.Join(base, "project")
+			step := filepath.Join(base, "step")
+			if err := os.Mkdir(step, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(project, filepath.Join(base, "alias")); err != nil {
+				t.Skip(err)
+			}
+			writeGeneratedFile(t, filepath.Join(project, "gradlew"), "#!/bin/sh\n")
+			results := filepath.Join(project, "app/build/test-results/test")
+			if err := os.MkdirAll(results, 0700); err != nil {
+				t.Fatal(err)
+			}
+			original := step + "/../" + name + "/app/.."
+			for label, dir := range map[string]string{"Original": original, "Clean": filepath.Clean(original)} {
+				report := "/reports/" + label + ".xml"
+				writeGeneratedFile(t, project+report, `<testsuite><testcase name="`+label+`"/></testsuite>`)
+				if err := os.Symlink(dir+report, filepath.Join(results, "TEST-"+label+".xml")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd, err := gradle.Resolve(original, "", "./gradlew")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Args = []string{":app:test"}
+			checkJUnitCheckoutReports(t, cmd, 2, 0)
+			if err := os.Remove(step); err != nil {
+				t.Fatal(err)
+			}
+			other := t.TempDir()
+			if err := os.Mkdir(filepath.Join(other, "step"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(other, name, "app"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeGeneratedFile(t, filepath.Join(other, name, "reports/Original.xml"), "<testsuite/>")
+			if err := os.Symlink(filepath.Join(other, "step"), step); err != nil {
+				t.Fatal(err)
+			}
+			checkJUnitCheckoutReports(t, cmd, 1, 1)
+		})
+	}
+}
+
 func testCheckoutAliasAfterParentStep(t *testing.T, nested bool) {
 	project, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -149,26 +199,27 @@ func testCheckoutAliasAfterParentStep(t *testing.T, nested bool) {
 		t.Fatal(err)
 	}
 	cmd.Args = []string{":app:test"}
-	result := runner.Result{
-		StartTime:  time.Now().Add(-time.Minute),
-		RawLogPath: writeTestLog(t, []string{"> Task :app:test", "BUILD SUCCESSFUL in 1s"}),
-	}
-	check := func(count, errors int) {
-		t.Helper()
-		summary, err := Reduce(cmd, result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if scan := summary.JUnitScan; scan == nil || scan.Parsed != count || scan.ErrorCount != errors || summary.PassedTestCount != count {
-			t.Fatalf("expected %d tests and %d scan errors, got %d tests and %+v", count, errors, summary.PassedTestCount, scan)
-		}
-	}
-	check(2, 0)
+	checkJUnitCheckoutReports(t, cmd, 2, 0)
 	if err := os.Remove(alias); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(t.TempDir(), alias); err != nil {
 		t.Fatal(err)
 	}
-	check(1, 1)
+	checkJUnitCheckoutReports(t, cmd, 1, 1)
+}
+
+func checkJUnitCheckoutReports(t *testing.T, cmd gradle.Command, count, errors int) {
+	t.Helper()
+	result := runner.Result{
+		StartTime:  time.Now().Add(-time.Minute),
+		RawLogPath: writeTestLog(t, []string{"> Task :app:test", "BUILD SUCCESSFUL in 1s"}),
+	}
+	summary, err := Reduce(cmd, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan := summary.JUnitScan; scan == nil || scan.Parsed != count || scan.ErrorCount != errors || summary.PassedTestCount != count {
+		t.Fatalf("expected %d tests and %d scan errors, got %d tests and %+v", count, errors, summary.PassedTestCount, scan)
+	}
 }

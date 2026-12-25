@@ -22,7 +22,7 @@ type rootedReport struct {
 }
 
 type checkoutRoot struct {
-	alias   string
+	aliases []string
 	project *os.Root
 	roots   map[*os.Root]bool
 }
@@ -165,7 +165,8 @@ func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, erro
 	}
 	// A nested checkout alias must be removed in full before opening the
 	// suffix under the pinned root.
-	names := []string{project.Dir, project.Alias, c.alias}
+	names := append([]string{project.Dir}, project.Aliases...)
+	names = append(names, c.aliases...)
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
 	for _, dir := range names {
 		if dir == "" {
