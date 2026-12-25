@@ -203,11 +203,11 @@ func TestParallelScanPreservesInterleavedWalkErrorOrder(t *testing.T) {
 	project := t.TempDir()
 	aLibs := filepath.Join(project, "a", "build", "libs")
 	zDir := filepath.Join(project, "z")
-	if err := os.MkdirAll(aLibs, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(zDir, 0o755); err != nil {
-		t.Fatal(err)
+	// Four top-level directories also exercise concurrent discovery.
+	for _, path := range []string{aLibs, filepath.Join(project, "b", "build"), filepath.Join(project, "c", "build"), zDir} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Chmod(aLibs, 0o000); err != nil {
 		t.Fatal(err)
