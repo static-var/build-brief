@@ -1172,12 +1172,9 @@ func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string
 }
 
 func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
-	// A partial byte count cannot establish a change in a bundle.
-	if current.partial {
-		return false
-	}
-	if before.partial {
-		return modifiedSince(current.ModTimeUnixNano, threshold)
+	if current.partial || before.partial {
+		// A partial size is unreliable. A newer visible timestamp can still show a rebuild.
+		return current.ModTimeUnixNano > before.ModTimeUnixNano && modifiedSince(current.ModTimeUnixNano, threshold)
 	}
 	return before != current
 }

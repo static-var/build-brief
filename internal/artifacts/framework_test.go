@@ -86,6 +86,16 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 		t.Errorf("a partial read must not turn the bundle into a new artifact: %+v", lost)
 	}
 	const kit = "app/build/XCFrameworks/Kit.xcframework"
+	visible := filepath.Join(project, kit, "output")
+	writeFile(t, visible, "rebuilt")
+	changed := time.Now().Add(time.Minute)
+	if err := os.Chtimes(visible, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := FindGeneratedWithMetadata(project, changed, readable, nil)
+	if rebuilt.Metadata.ErrorCount != 1 || len(rebuilt.Artifacts) != 1 || rebuilt.Artifacts[0].Path != kit {
+		t.Errorf("expected rebuilt framework and read error, got %+v", rebuilt)
+	}
 	for i := range maxArtifactsReported + 1 {
 		writeFile(t, filepath.Join(project, "app/build/XCFrameworks", fmt.Sprintf("lib-%02d.jar", i)), "jar")
 	}
