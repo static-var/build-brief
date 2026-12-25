@@ -38,7 +38,7 @@ type rootedArtifactEntry struct {
 
 type linkedBuildRoot struct {
 	aliases     []string
-	caseAliases map[string]bool
+	parents     map[string]outputParent
 	projectPath string
 	projectLink string
 	dir         string
@@ -70,7 +70,7 @@ func (c *artifactCollector) bindBuildLink(buildDir string) func() {
 	c.linkedBuild = link
 	return func() {
 		c.linkedBuild = nil
-		_ = link.root.Close()
+		link.close()
 	}
 }
 
@@ -180,16 +180,8 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 			link.aliases = append(link.aliases, candidate)
 		}
 	}
-	// Verify case variants while the selected directory still has its name.
-	// After a rename the filesystem cannot distinguish an alias from a typo.
-	if link.projectPath != "" {
-		probe := artifactCollector{hintRoot: project, hintAlias: c.hintAlias, linkedBuild: link}
-		for _, name := range []string{"outputs", "tmp"} {
-			if to, err := dir.Readlink(name); err == nil {
-				probe.resolveOutputDir(to)
-			}
-		}
-	}
+	probe := artifactCollector{hintRoot: project, hintAlias: c.hintAlias, linkedBuild: link}
+	probe.bindOutputParents()
 	return link, nil
 }
 
@@ -250,30 +242,78 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 		return c.hintRoot, rel, nil
 	}
 
-	// Only intermediate output directories (outputs/apk, tmp/kotlin-classes)
-	// can redirect a standard lookup. Read the link from the selected build.
 	first, rest, found := strings.Cut(rel, string(filepath.Separator))
-	if !found || first != "outputs" && first != "tmp" {
-		return link.root, rel, nil
+	if parent, ok := link.parents[first]; found && ok {
+		if parent.err != nil {
+			return nil, "", parent.err
+		}
+		return parent.root, filepath.Join(parent.rel, rest), nil
 	}
-	target, err := link.root.Readlink(first)
+	return link.root, rel, nil
+}
+
+func (link *linkedBuildRoot) close() {
+	for _, p := range link.parents {
+		if p.pinned {
+			p.root.Close()
+		}
+	}
+	if link.root != nil {
+		link.root.Close()
+	}
+}
+
+type outputParent struct {
+	pinned bool
+	root   *os.Root
+	rel    string
+	err    error
+}
+
+// Bind intermediate links once, including failed resolutions. No later
+// lookup should consult a replacement outputs or tmp link.
+func (c *artifactCollector) bindOutputParents() {
+	link := c.linkedBuild
+	link.parents = make(map[string]outputParent, 2)
+	for _, name := range []string{"outputs", "tmp"} {
+		p := c.resolveOutputParent(name)
+		if p.err == nil && p.root != nil && p.rel != "." {
+			dir, err := fsutil.OpenConfinedDirectory(p.root, p.rel)
+			switch {
+			case dir != nil:
+				p = outputParent{root: dir, rel: ".", pinned: true}
+			case !os.IsPermission(err):
+				p.err = fs.ErrPermission
+			}
+		}
+		link.parents[name] = p
+	}
+}
+
+func (c *artifactCollector) resolveOutputParent(name string) outputParent {
+	link := c.linkedBuild
+	target, err := link.root.Readlink(name)
 	if err != nil {
-		return link.root, rel, nil
+		if os.IsNotExist(err) {
+			return outputParent{err: fs.ErrNotExist}
+		}
+		info, statErr := link.root.Lstat(name)
+		if statErr != nil || isBuildRedirect(info) {
+			return outputParent{err: fs.ErrPermission}
+		}
+		if !info.IsDir() {
+			return outputParent{err: fs.ErrNotExist}
+		}
+		return outputParent{root: link.root, rel: name}
 	}
 	root, dir, err := c.resolveOutputDir(target)
-	if err != nil {
-		return nil, "", err
-	}
-	return root, filepath.Join(dir, rest), nil
+	return outputParent{root: root, rel: dir, err: err}
 }
 
 // Compare the two spellings to each other. After a rename neither one
 // need point to the original build, but they can still name the same entry.
 func (c *artifactCollector) isSelectedBuild(path string) bool {
 	link := c.linkedBuild
-	if link.caseAliases[path] {
-		return true
-	}
 	for _, name := range []string{link.projectPath, link.projectLink} {
 		if name == path {
 			return true
@@ -287,12 +327,6 @@ func (c *artifactCollector) isSelectedBuild(path string) bool {
 		}
 		b, err := fsutil.LstatConfined(c.hintRoot, path)
 		if err == nil && fsutil.SameFile(a, b) {
-			if link.dir == "" { // Only record names during the binding probes.
-				if link.caseAliases == nil {
-					link.caseAliases = make(map[string]bool)
-				}
-				link.caseAliases[path] = true
-			}
 			return true
 		}
 	}
@@ -317,7 +351,7 @@ func (c *artifactCollector) resolveOutputDir(target string) (*os.Root, string, e
 		if filepath.IsAbs(path) {
 			path = absoluteBuildPath(path)
 			if link == nil {
-				rel, ok := localAlias(path, c.hintRoot.Name(), c.hintAlias)
+				rel, ok := buildSuffix(c.hintRoot, path, c.hintRoot.Name(), c.hintAlias)
 				if !ok {
 					return fs.ErrPermission
 				}

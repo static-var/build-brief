@@ -314,7 +314,7 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer link.root.Close()
+	defer link.close()
 	link.dir = build
 	c.linkedBuild = link
 	root, rel, err := c.artifactLocation(filepath.Join(build, "libs/app.jar"))
@@ -379,7 +379,7 @@ func TestAbsoluteBuildTargetUsesVerifiedCheckoutName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer link.root.Close()
+	defer link.close()
 	info, err := link.root.Stat("libs/app.jar")
 	if err != nil || info.Size() != 3 {
 		t.Fatalf("did not keep original build directory: %v, %v", info, err)
@@ -438,7 +438,7 @@ func TestBuildTargetInDistinctCaseVariantCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer link.root.Close()
+	defer link.close()
 	info, err := link.root.Stat("app.jar")
 	if err != nil || info.Size() != 3 {
 		t.Fatalf("case-only match selected a different checkout: %v, %v", info, err)
@@ -466,7 +466,7 @@ func TestCaseVariantBuildCannotReopenReplacedCheckout(t *testing.T) {
 	writeFile(t, filepath.Join(variant, "app.jar"), "replacement")
 	link, err := c.openBuildLink("build", variant)
 	if err == nil {
-		defer link.root.Close()
+		defer link.close()
 		info, statErr := link.root.Stat("app.jar")
 		if statErr != nil || info.Size() != 3 {
 			t.Fatalf("case-only prefix reopened the replacement: %v, %v", info, statErr)
@@ -508,29 +508,81 @@ func TestLinkedOutputsUnderSearchOnlyDirectory(t *testing.T) {
 }
 
 func TestCaseVariantOutputAfterBuildRename(t *testing.T) {
-	project := t.TempDir()
-	build := filepath.Join(project, "build")
-	target := filepath.Join(project, "real")
-	variant := filepath.Join(project, "REAL")
-	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "apk")
-	writeFile(t, filepath.Join(target, "shared/kotlin-classes/App.class"), "cls")
-	want := int64(3)
-	wantClasses := 1
-	if err := os.Mkdir(variant, 0700); err == nil {
-		writeFile(t, filepath.Join(variant, "shared/apk/app.apk"), "distinct")
-		want = 8
-		wantClasses = 0 // ReAl is absent on a case-sensitive volume.
-	} else if !os.IsExist(err) {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name     string
+		absolute bool
+	}{{"relative", false}, {"absolute", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			build := filepath.Join(project, "build")
+			target := filepath.Join(project, "real")
+			variant := filepath.Join(project, "REAL")
+			writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "apk")
+			writeFile(t, filepath.Join(target, "shared/kotlin-classes/App.class"), "cls")
+			want := int64(3)
+			wantClasses := 1
+			if err := os.Mkdir(variant, 0700); err == nil {
+				writeFile(t, filepath.Join(variant, "shared/apk/app.apk"), "distinct")
+				want = 8
+				wantClasses = 0 // ReAl is absent on a case-sensitive volume.
+			} else if !os.IsExist(err) {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("real", build); err != nil {
+				t.Skip(err)
+			}
+			if err := os.Symlink("../REAL/shared", filepath.Join(target, "outputs")); err != nil {
+				t.Skip(err)
+			}
+			to := "../ReAl/shared"
+			if tc.absolute {
+				to = filepath.Join(project, "ReAl/shared")
+			}
+			if err := os.Symlink(to, filepath.Join(target, "tmp")); err != nil {
+				t.Skip(err)
+			}
+			c := newArtifactCollector(project)
+			c.pinHints()
+			defer c.closeHints()
+			link, err := c.openBuildLink("build", "real")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer link.close()
+			link.dir, c.linkedBuild = build, link
+			if err := os.Rename(target, target+"-old"); err != nil {
+				t.Skip(err)
+			}
+			classes := filepath.Join(build, "tmp/kotlin-classes")
+			if got := c.countChangedFiles(classes, time.Time{}, false, false, nil, true); got != wantClasses {
+				t.Errorf("after rename, got %d Kotlin classes, want %d", got, wantClasses)
+			}
+			writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "replacement")
+			root, rel, err := c.artifactLocation(filepath.Join(build, "outputs/apk/app.apk"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := root.Lstat(rel)
+			if err != nil || info.Size() != want {
+				t.Fatalf("wrong case-variant output, want %d bytes: %v, %v", want, info, err)
+			}
+		})
 	}
+}
+
+func TestBuildKeepsBoundOutputLinks(t *testing.T) {
+	project := t.TempDir()
+	selected := filepath.Join(project, "real")
+	writeFile(t, filepath.Join(selected, "first/apk/app.apk"), "apk")
+	writeFile(t, filepath.Join(selected, "other/apk/app.apk"), "replacement")
+	build := filepath.Join(project, "build")
 	if err := os.Symlink("real", build); err != nil {
 		t.Skip(err)
 	}
-	if err := os.Symlink("../REAL/shared", filepath.Join(target, "outputs")); err != nil {
-		t.Skip(err)
-	}
-	if err := os.Symlink("../ReAl/shared", filepath.Join(target, "tmp")); err != nil {
-		t.Skip(err)
+	for name, to := range map[string]string{"outputs": "first", "tmp": "missing"} {
+		if err := os.Symlink(to, filepath.Join(selected, name)); err != nil {
+			t.Skip(err)
+		}
 	}
 	c := newArtifactCollector(project)
 	c.pinHints()
@@ -539,22 +591,25 @@ func TestCaseVariantOutputAfterBuildRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer link.root.Close()
+	defer link.close()
 	link.dir, c.linkedBuild = build, link
-	if err := os.Rename(target, target+"-old"); err != nil {
-		t.Skip(err)
+	for _, name := range []string{"outputs", "tmp"} {
+		path := filepath.Join(selected, name)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other", path); err != nil {
+			t.Fatal(err)
+		}
 	}
-	classes := filepath.Join(build, "tmp/kotlin-classes")
-	if got := c.countChangedFiles(classes, time.Time{}, false, false, nil, true); got != wantClasses {
-		t.Errorf("after rename, got %d Kotlin classes, want %d", got, wantClasses)
-	}
-	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "replacement")
 	root, rel, err := c.artifactLocation(filepath.Join(build, "outputs/apk/app.apk"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := root.Lstat(rel)
-	if err != nil || info.Size() != want {
-		t.Fatalf("wrong case-variant output, want %d bytes: %v, %v", want, info, err)
+	if got, err := root.Stat(rel); err != nil || got.Size() != 3 {
+		t.Errorf("used retargeted output: %v, %v", got, err)
+	}
+	if _, _, err := c.artifactLocation(filepath.Join(build, "tmp/kotlin-classes")); !os.IsNotExist(err) {
+		t.Errorf("lost original lookup failure: %v", err)
 	}
 }

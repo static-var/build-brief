@@ -74,7 +74,7 @@ func TestAbsoluteBuildParentStepKeepsPinnedCheckout(t *testing.T) {
 		if err != nil {
 			t.Fatalf("opening %q: %v", target, err)
 		}
-		defer link.root.Close()
+		defer link.close()
 		info, err := link.root.Stat("libs/app.jar")
 		if err != nil || info.Size() != 3 {
 			t.Errorf("wrong checkout through %q: %v, %v", prefix, info, err)
@@ -117,7 +117,7 @@ func TestAbsoluteBuildPreservesParentOfDeepCheckout(t *testing.T) {
 		if !matchesRoot(link.root, filepath.Join(base, "shared")) {
 			t.Errorf("wrong directory via %q", target)
 		}
-		link.root.Close()
+		link.close()
 	}
 }
 
