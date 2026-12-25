@@ -405,10 +405,18 @@ type artifactRoot struct {
 }
 
 var (
-	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?(?:\.apk|\.aab|\.aar|\.jar|\.war|\.ear|\.zip|\.tgz|\.tar\.gz|\.tar|\.framework|\.xcframework|\.klib|\.kexe)(?:[\\/][^\s"'<>:,;]+)*`)
-	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)(?:[\\/][^"']*)?)["']`)
-	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
-	artifactExtensionPattern    = regexp.MustCompile(`(?i)\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)\b`)
+	// hintExtensions feeds the patterns and their ASCII finders. Order matters:
+	// .tar.gz comes before .tar.
+	hintExtensions = []string{
+		".apk", ".aab", ".aar", ".jar", ".war", ".ear", ".zip", ".tgz", ".tar.gz", ".tar",
+		".framework", ".xcframework", ".klib", ".kexe",
+	}
+	hintExtensionGroup = `(?:` + strings.ReplaceAll(strings.Join(hintExtensions, `|`), `.`, `\.`) + `)`
+
+	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?` + hintExtensionGroup + `(?:[\\/][^\s"'<>:,;]+)*`)
+	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+` + hintExtensionGroup + `(?:[\\/][^"']*)?)["']`)
+	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?` + hintExtensionGroup + `(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
+	artifactExtensionPattern    = regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`)
 )
 
 var artifactRoots = []artifactRoot{
@@ -747,12 +755,6 @@ func findHintExtension(text string, offset int) (int, int, bool) {
 		}
 	}
 	return 0, 0, false
-}
-
-// hintExtensions keeps the order of the patterns, which prefer .tar.gz to .tar.
-var hintExtensions = []string{
-	".apk", ".aab", ".aar", ".jar", ".war", ".ear", ".zip", ".tgz", ".tar.gz", ".tar",
-	".framework", ".xcframework", ".klib", ".kexe",
 }
 
 // hintExtensionEnd returns the end of the extension that starts at text[dot],

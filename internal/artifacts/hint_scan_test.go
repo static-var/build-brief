@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
@@ -42,6 +43,12 @@ func TestASCIIHintFindersMatchPatterns(t *testing.T) {
 		"/a.jar/", "/a.jar//b c", "a/b.jar/c d.apk", "/a'b/c.jar", "a:/b.jar", "/<.jar", "x//.jar", "\"a.jar'b.jar'",
 	} {
 		assertHintFindersAgree(t, text)
+	}
+	for _, extension := range hintExtensions {
+		for _, format := range []string{"see build/out%s now", "'my out%s'", "/tmp/out%s/", "C:\\out%sx"} {
+			assertHintFindersAgree(t, fmt.Sprintf(format, extension))
+			assertHintFindersAgree(t, fmt.Sprintf(format, strings.ToUpper(extension)))
+		}
 	}
 	random := rand.New(rand.NewSource(1))
 	for i := 0; i < 20_000; i++ {
