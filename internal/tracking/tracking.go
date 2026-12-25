@@ -26,6 +26,7 @@ const (
 	retentionDays        = 90
 	localGainsDisclosure = "Local-only: Gains history stays on this machine. This report sends no gains data."
 	recentLimit          = 15
+	maxCachedCommands    = 128
 	lockTimeout          = 5 * time.Second
 	lockPollInterval     = 25 * time.Millisecond
 	staleLockAge         = 30 * time.Second
@@ -167,9 +168,10 @@ func RecordRun(record Record) error {
 
 		cutoff := time.Now().AddDate(0, 0, -retentionDays)
 		filtered := records[:0]
+		sanitize := commandLabels(gradle.SanitizeTrackingLine)
 		for _, existing := range records {
 			if existing.Timestamp.After(cutoff) {
-				existing.Command = gradle.SanitizeTrackingLine(existing.Command)
+				existing.Command = sanitize(existing.Command)
 				filtered = append(filtered, existing)
 			}
 		}
@@ -191,6 +193,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 	}
 
 	filtered := records[:0]
+	normalize := commandLabels(normalizeHistoricCommand)
 	for _, record := range records {
 		if projectPath != "" && filepath.Clean(record.ProjectPath) != filepath.Clean(projectPath) {
 			continue
@@ -198,7 +201,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 		if strings.EqualFold(record.Mode, "raw") {
 			continue
 		}
-		record.Command = normalizeHistoricCommand(record.Command)
+		record.Command = normalize(record.Command)
 		filtered = append(filtered, record)
 	}
 
@@ -462,6 +465,22 @@ func sanitizeReport(report Report) Report {
 		report.Recent[i].Command = gradle.SanitizeHistoricCommand(report.Recent[i].Command)
 	}
 	return report
+}
+
+// Reuse common tasks within a single history scan. Uncached commands still
+// go through the same normalization when the cache is full.
+func commandLabels(normalize func(string) string) func(string) string {
+	cache := make(map[string]string)
+	return func(command string) string {
+		if label, ok := cache[command]; ok {
+			return label
+		}
+		label := normalize(command)
+		if len(cache) < maxCachedCommands {
+			cache[command] = label
+		}
+		return label
+	}
 }
 
 func normalizeHistoricCommand(command string) string {
