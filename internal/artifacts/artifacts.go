@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"build-brief/internal/fsutil"
 )
 
 const (
@@ -989,19 +991,13 @@ func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *s
 	}
 
 	if outputs.has("classes") {
-		captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, func(path string) bool {
-			return strings.HasSuffix(strings.ToLower(path), ".class")
-		})
+		captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, true)
 	}
 	if outputs.has("tmp") {
-		captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, func(path string) bool {
-			return strings.HasSuffix(strings.ToLower(path), ".class")
-		})
+		captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, true)
 	}
 	if outputs.has("generated") {
-		captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, func(path string) bool {
-			return true
-		})
+		captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, false)
 	}
 }
 
@@ -1193,29 +1189,13 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 	})
 }
 
-func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, match func(path string) bool) {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
-		return
-	}
-
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, classOnly bool) {
+	prefix := relativeArtifactPath(projectDir, rootDir) + "/"
+	fsutil.WalkFiles(rootDir, func(rel string, info fs.FileInfo) {
+		if classOnly && !strings.EqualFold(filepath.Ext(info.Name()), ".class") {
+			return
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if !match(filepath.ToSlash(path)) {
-			return nil
-		}
-
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
-		if !ok {
-			return nil
-		}
-		retainer.retain(relativePath, state)
-		return nil
+		retainer.retain(prefix+rel, SnapshotEntry{ModTimeUnixNano: info.ModTime().UnixNano(), SizeBytes: info.Size()})
 	})
 }
 
@@ -1235,14 +1215,7 @@ func (c *artifactCollector) countChangedFiles(rootDir string, threshold time.Tim
 		c.walkOutputFiles(rootDir, check)
 		return count
 	}
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, err error) error {
-		if err == nil && path != rootDir && !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {
-			if info, err := entry.Info(); err == nil {
-				check(filepath.ToSlash(path[len(rootDir)+1:]), info)
-			}
-		}
-		return nil
-	})
+	fsutil.WalkFiles(rootDir, check)
 	return count
 }
 
@@ -1361,23 +1334,6 @@ func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string
 		Path:      artifactPath,
 		SizeBytes: state.SizeBytes,
 	}, state, true
-}
-
-func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string, SnapshotEntry, bool) {
-	info, err := entry.Info()
-	if err != nil {
-		return "", SnapshotEntry{}, false
-	}
-
-	relativePath, err := filepath.Rel(projectDir, path)
-	if err != nil {
-		relativePath = path
-	}
-
-	return filepath.ToSlash(relativePath), SnapshotEntry{
-		ModTimeUnixNano: info.ModTime().UnixNano(),
-		SizeBytes:       info.Size(),
-	}, true
 }
 
 func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {

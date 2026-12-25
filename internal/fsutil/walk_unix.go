@@ -16,6 +16,19 @@ func WalkConfinedFiles(project *os.Root, rel string, visit func(string, os.FileI
 	if dir == nil {
 		return
 	}
+	walkOpenedFiles(dir, project, rel, visit)
+}
+
+// WalkFiles skips directory links, including a link at the walk root.
+func WalkFiles(path string, visit func(string, os.FileInfo)) {
+	dir, err := os.OpenFile(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return
+	}
+	walkOpenedFiles(dir, nil, path, visit)
+}
+
+func walkOpenedFiles(dir *os.File, project *os.Root, rel string, visit func(string, os.FileInfo)) {
 	defer dir.Close()
 	var walk func(*os.File, string, int)
 	walk = func(parent *os.File, prefix string, depth int) {
@@ -32,7 +45,12 @@ func WalkConfinedFiles(project *os.Root, rel string, visit func(string, os.FileI
 			childPath := prefix + name + "/"
 			if depth >= 16 {
 				// Bound open descriptors even for very deep generated trees.
-				walkRootedFiles(project, filepath.Join(rel, childPath), childPath, visit)
+				path := filepath.Join(rel, childPath)
+				if project != nil {
+					walkRootedFiles(project, path, childPath, visit)
+				} else {
+					walkPathFiles(path, childPath, visit)
+				}
 				continue
 			}
 			child, err := openChildDir(parent, name)
