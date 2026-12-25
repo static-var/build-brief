@@ -21,6 +21,49 @@ func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 		return nil, err
 	}
 	defer handle.Close()
+	return rootFromHandle(project, rel, handle)
+}
+
+// OpenSearchChild pins a readable child when its parent permits search
+// but not listing. Only a verified parent can establish a missing child.
+func OpenSearchChild(project *os.Root, rel, name string, expected os.FileInfo) (*os.Root, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return nil, os.ErrPermission
+	}
+	path := filepath.Join(rel, name)
+	parent, err := openConfinedDir(project, rel, dirSearchFlag)
+	if dirSearchFlag == unix.O_RDONLY && errors.Is(err, unix.EACCES) {
+		child, _ := openConfinedDir(project, path, unix.O_RDONLY)
+		if child == nil {
+			return nil, os.ErrPermission
+		}
+		defer child.Close()
+		info, err := lstatAt(child, "..")
+		if err != nil || !SameFile(info, expected) {
+			return nil, os.ErrPermission
+		}
+		return rootFromHandle(project, path, child)
+	}
+	if parent == nil {
+		return nil, os.ErrPermission
+	}
+	defer parent.Close()
+	info, err := parent.Stat()
+	if err != nil || !SameFile(info, expected) {
+		return nil, os.ErrPermission
+	}
+	child, err := openChildDir(parent, name)
+	if isSkipDirProbeErr(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer child.Close()
+	return rootFromHandle(project, path, child)
+}
+
+func rootFromHandle(project *os.Root, rel string, handle *os.File) (*os.Root, error) {
 	r, err := project.OpenRoot(rel + "/.")
 	if errors.Is(err, os.ErrPermission) {
 		// Go may need read permission on intermediate directories. Duplicate
