@@ -66,8 +66,3 @@ func checkDirectoryChild(parent, child *os.Root, name string, expected os.FileIn
 	}
 	return nil
 }
-
-// Without search handles, reject an unverified parent.
-func OpenSearchChild(project *os.Root, rel, name string, expected os.FileInfo) (*os.Root, error) {
-	return nil, os.ErrPermission
-}
