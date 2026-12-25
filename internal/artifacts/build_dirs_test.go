@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -56,6 +57,49 @@ func TestWalkBuildDirsParallelPreservesLexicalOrder(t *testing.T) {
 	want := []string{"m00/build", "m01/build", "m02/build", "m03/build", "m04/build", "m05/build", "m06/build"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestWalkBuildDirsParallelPreservesErrorOrder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod permission test requires non-root Unix")
+	}
+	project := t.TempDir()
+	for _, mod := range []string{"m00", "m01", "m02", "m03", "m04", "m05"} {
+		writeFile(t, filepath.Join(project, mod, "build", "libs", "a.jar"), "jar")
+	}
+	blocked := filepath.Join(project, "m02", "sub")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(blocked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+
+	var events []string
+	walkBuildDirs(project, func(p string, err error) {
+		rel, rerr := filepath.Rel(project, p)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		tag := "ok:" + filepath.ToSlash(rel)
+		if err != nil {
+			tag = "err:" + filepath.ToSlash(rel)
+		}
+		events = append(events, tag)
+	})
+	want := []string{
+		"ok:m00/build",
+		"ok:m01/build",
+		"ok:m02/build",
+		"err:m02/sub",
+		"ok:m03/build",
+		"ok:m04/build",
+		"ok:m05/build",
+	}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("got %v, want %v", events, want)
 	}
 }
 

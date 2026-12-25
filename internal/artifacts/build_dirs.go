@@ -17,8 +17,11 @@ type buildDirEvent struct {
 	err  error
 }
 
+const buildDirStreamChannelCap = 16
+
 // Walk only directories and named build links. Ordinary source files do not
-// need a full path. Preserve lexical order and any partial directory results.
+// need a full path. Preserve lexical order and any partial directory results
+// while bounding in-flight subtrees and buffered events to a worker-sized window.
 func walkBuildDirs(projectDir string, visit func(string, error)) {
 	info, err := os.Lstat(projectDir)
 	if err != nil {
@@ -63,35 +66,42 @@ func walkBuildDirs(projectDir string, visit func(string, error)) {
 		return
 	}
 
-	buckets := make([][]buildDirEvent, len(dirs))
-	jobs := make(chan int, len(dirs))
-	for i := range dirs {
-		jobs <- i
-	}
-	close(jobs)
-
+	active := make([]chan buildDirEvent, 0, workers)
+	nextToLaunch := 0
 	var wg sync.WaitGroup
-	for range workers {
+
+	launch := func(idx int) chan buildDirEvent {
+		ch := make(chan buildDirEvent, buildDirStreamChannelCap)
+		child := dirs[idx]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				child := dirs[idx]
-				var events []buildDirEvent
-				walkBuildDirsSequential(filepath.Join(projectDir, child.Name()), child, func(p string, e error) {
-					events = append(events, buildDirEvent{path: p, err: e})
-				})
-				buckets[idx] = events
-			}
+			defer close(ch)
+			walkBuildDirsSequential(filepath.Join(projectDir, child.Name()), child, func(p string, e error) {
+				ch <- buildDirEvent{path: p, err: e}
+			})
 		}()
+		return ch
 	}
-	wg.Wait()
 
-	for _, events := range buckets {
-		for _, ev := range events {
+	for nextToLaunch < len(dirs) && len(active) < workers {
+		active = append(active, launch(nextToLaunch))
+		nextToLaunch++
+	}
+
+	for len(active) > 0 {
+		ch := active[0]
+		active[0] = nil
+		active = active[1:]
+		for ev := range ch {
 			visit(ev.path, ev.err)
 		}
+		if nextToLaunch < len(dirs) {
+			active = append(active, launch(nextToLaunch))
+			nextToLaunch++
+		}
 	}
+	wg.Wait()
 }
 
 func filterAndSortBuildDirCandidates(children []os.DirEntry) []os.DirEntry {
