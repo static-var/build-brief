@@ -841,7 +841,7 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 	syncSummaryCollections(&summary, failedTasks, failedTests, warnings, important, buildScanURLs, configCacheProblems, reportLines, customMatches)
 
 	if !invocation.IsPureInformational {
-		enrichWithJUnitResults(command.ProjectDir, result, invocation, &summary, failedTests, important, warnings)
+		enrichWithJUnitResults(command, result, invocation, &summary, failedTests, important, warnings)
 		enrichWithArtifacts(command.ProjectDir, result, invocation, &summary, artifactHintCollector.hints, warnings)
 	}
 	syncSummaryCollections(&summary, failedTasks, failedTests, warnings, important, buildScanURLs, configCacheProblems, reportLines, customMatches)
@@ -1117,11 +1117,12 @@ type junitReportSelection struct {
 	truncated       bool
 }
 
-func enrichWithJUnitResults(projectDir string, result runner.Result, invocation semanticInvocation, summary *Summary, failedTests, important, warnings *boundedStringCollector) {
+func enrichWithJUnitResults(command gradle.Command, result runner.Result, invocation semanticInvocation, summary *Summary, failedTests, important, warnings *boundedStringCollector) {
 	if !summary.Success && !shouldReadJUnitReportsOnFailure(summary) {
 		return
 	}
-	root := &checkoutRoot{}
+	projectDir := command.ProjectDir
+	root := &checkoutRoot{alias: command.ProjectAlias}
 	defer root.close()
 	selection := selectJUnitReportFilesWithRoot(projectDir, result.StartTime, summary.Success && shouldFallbackToAvailableJUnitReports(invocation), invocation, root)
 	metadata := &JUnitScanMetadata{

@@ -123,19 +123,36 @@ func TestJUnitCheckoutAliasAfterParentStep(t *testing.T) {
 	writeGeneratedFile(t, filepath.Join(project, "gradlew"), "#!/bin/sh\n")
 	writeGeneratedFile(t, filepath.Join(project, "app/build/test-results/test/TEST-Local.xml"),
 		`<testsuite><testcase name="passes" classname="example.Local"/></testsuite>`)
+	writeGeneratedFile(t, filepath.Join(project, "reports/result.xml"),
+		`<testsuite><testcase name="linked" classname="example.Linked"/></testsuite>`)
+	if err := os.Symlink(filepath.Join(alias, "reports/result.xml"), filepath.Join(project, "app/build/test-results/test/TEST-Linked.xml")); err != nil {
+		t.Fatal(err)
+	}
 	cmd, err := gradle.Resolve(alias+"/app/..", "", "./gradlew")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd.Args = []string{":app:test"}
-	summary, err := Reduce(cmd, runner.Result{
+	result := runner.Result{
 		StartTime:  time.Now().Add(-time.Minute),
 		RawLogPath: writeTestLog(t, []string{"> Task :app:test", "BUILD SUCCESSFUL in 1s"}),
-	})
-	if err != nil {
+	}
+	check := func(count, errors int) {
+		t.Helper()
+		summary, err := Reduce(cmd, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scan := summary.JUnitScan; scan == nil || scan.Parsed != count || scan.ErrorCount != errors || summary.PassedTestCount != count {
+			t.Fatalf("expected %d tests and %d scan errors, got %d tests and %+v", count, errors, summary.PassedTestCount, scan)
+		}
+	}
+	check(2, 0)
+	if err := os.Remove(alias); err != nil {
 		t.Fatal(err)
 	}
-	if summary.JUnitScan == nil || summary.JUnitScan.Parsed != 1 || summary.PassedTestCount != 1 {
-		t.Fatalf("lost report for checkout %q: %+v", cmd.ProjectDir, summary.JUnitScan)
+	if err := os.Symlink(t.TempDir(), alias); err != nil {
+		t.Fatal(err)
 	}
+	check(1, 1)
 }

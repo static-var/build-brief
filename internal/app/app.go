@@ -92,13 +92,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 2
 	}
 
-	opts.ProjectDir, err = gradle.ResolveProjectDir(opts.ProjectDir)
+	project, err := gradle.ResolveProject(opts.ProjectDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "build-brief: resolve project directory: %v\n", err)
 		return 1
 	}
 
-	cfg, _, err := config.Load(opts.ProjectDir, opts.ConfigPath)
+	cfg, _, err := config.Load(project.Dir, opts.ConfigPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "build-brief: load config: %v\n", err)
 		return 2
@@ -119,7 +119,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 2
 	}
 
-	command, err := gradle.Resolve(opts.ProjectDir, opts.GradlePath, invocation)
+	command, err := project.Resolve(opts.GradlePath, invocation)
 	if err != nil {
 		fmt.Fprintf(stderr, "build-brief: %v\n", err)
 		return 1

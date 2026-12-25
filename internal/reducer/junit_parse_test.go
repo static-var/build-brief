@@ -72,7 +72,7 @@ func BenchmarkJUnitReportParsing(b *testing.B) {
 		failed := newBoundedStringCollector(maxFailedTests, maxSummaryCollectionBytes, true)
 		important := newBoundedStringCollector(maxImportantLines, maxSummaryCollectionBytes, true)
 		warnings := newBoundedStringCollector(maxWarnings, maxSummaryCollectionBytes, true)
-		enrichWithJUnitResults(project, runner.Result{StartTime: start}, invocation, &summary, failed, important, warnings)
+		enrichWithJUnitResults(gradle.Command{ProjectDir: project}, runner.Result{StartTime: start}, invocation, &summary, failed, important, warnings)
 		if summary.PassedTestCount != files*tests || summary.JUnitScan == nil || summary.JUnitScan.Parsed != files {
 			b.Fatalf("unexpected reports: %+v, %d passed", summary.JUnitScan, summary.PassedTestCount)
 		}

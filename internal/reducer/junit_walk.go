@@ -22,6 +22,7 @@ type rootedReport struct {
 }
 
 type checkoutRoot struct {
+	alias   string
 	project *os.Root
 	roots   map[*os.Root]bool
 }
@@ -146,7 +147,7 @@ func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, erro
 		parent, _ := filepath.Split(link)
 		return parent + target, nil
 	}
-	projectDir, err := gradle.ResolveProjectDir(projectDir)
+	project, err := gradle.ResolveProject(projectDir)
 	if err != nil {
 		return "", err
 	}
@@ -162,8 +163,13 @@ func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, erro
 		current, err := junitCheckoutInfo(target[:len(prefix)])
 		return target[len(prefix):], err == nil && os.SameFile(pinned, current)
 	}
-	if rel, ok := match(projectDir); ok {
-		return rel, nil
+	for _, dir := range []string{project.Dir, project.Alias, c.alias} {
+		if dir == "" {
+			continue
+		}
+		if rel, ok := match(dir); ok {
+			return rel, nil
+		}
 	}
 	real, err := filepath.EvalSymlinks(c.project.Name())
 	if err != nil {

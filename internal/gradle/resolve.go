@@ -22,51 +22,80 @@ const (
 )
 
 type Command struct {
-	Executable string   `json:"executable"`
-	Args       []string `json:"args"`
-	ProjectDir string   `json:"project_dir"`
-	Source     Source   `json:"source"`
+	Executable   string   `json:"executable"`
+	Args         []string `json:"args"`
+	ProjectDir   string   `json:"project_dir"`
+	ProjectAlias string   `json:"-"`
+	Source       Source   `json:"source"`
 }
 
 type StableArgsOptions struct {
 	GradleUserHome string
 }
 
-// ResolveProjectDir preserves the order of symlinks and parent steps on Unix.
-// filepath.Abs alone would clean "link/.." before following the link.
+type Project struct {
+	Dir   string
+	Alias string
+}
+
 func ResolveProjectDir(path string) (string, error) {
+	project, err := ResolveProject(path)
+	return project.Dir, err
+}
+
+// ResolveProject preserves the order of symlinks and parent steps on Unix.
+// filepath.Abs alone would clean "link/.." before following the link.
+func ResolveProject(path string) (Project, error) {
 	if filepath.Separator != '/' {
-		return filepath.Abs(path)
+		dir, err := filepath.Abs(path)
+		return Project{Dir: dir}, err
 	}
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
-			return "", err
+			return Project{}, err
 		}
 		path = wd + "/" + path
 	}
 	clean := filepath.Clean(path)
 	if !strings.Contains(path, "/../") && !strings.HasSuffix(path, "/..") {
-		return clean, nil
+		return Project{Dir: clean}, nil
 	}
-	// Preserve the checkout spelling used by absolute report links when
-	// removing parent steps still selects the same directory.
 	actual, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return Project{}, err
 	}
-	if named, err := os.Lstat(clean); err == nil && named.IsDir() && os.SameFile(actual, named) {
-		return clean, nil
+	named, err := os.Lstat(clean)
+	if err == nil && named.IsDir() && os.SameFile(actual, named) {
+		return Project{Dir: clean}, nil
 	}
-	return filepath.EvalSymlinks(path)
+	// A terminal symlink can name absolute JUnit reports, but the scanner
+	// needs a real directory as its root.
+	var alias string
+	if err == nil && named.Mode()&os.ModeSymlink != 0 {
+		if target, err := os.Stat(clean); err == nil && os.SameFile(actual, target) {
+			alias = clean
+		}
+	}
+	dir, err := filepath.EvalSymlinks(path)
+	return Project{Dir: dir, Alias: alias}, err
 }
 
 func Resolve(projectDir, explicitPath, invocation string) (Command, error) {
-	absProjectDir, err := ResolveProjectDir(projectDir)
+	project, err := ResolveProject(projectDir)
 	if err != nil {
 		return Command{}, fmt.Errorf("resolve project directory: %w", err)
 	}
+	return project.Resolve(explicitPath, invocation)
+}
 
+func (p Project) Resolve(explicitPath, invocation string) (Command, error) {
+	cmd, err := resolveCommand(p.Dir, explicitPath, invocation)
+	cmd.ProjectAlias = p.Alias
+	return cmd, err
+}
+
+func resolveCommand(absProjectDir, explicitPath, invocation string) (Command, error) {
 	if explicitPath != "" {
 		return resolveExplicitExecutable(absProjectDir, explicitPath)
 	}
