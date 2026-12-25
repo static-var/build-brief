@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1063,8 +1062,50 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 				collector.setCoverage(path, hints, true)
 			}
 		}
-		return visit(path, entry)
+		err := visit(path, entry)
+		if err == filepath.SkipDir && len(hints) > 0 && strings.EqualFold(filepath.Ext(path), ".framework") {
+			collector.keepOuterBundle(path, entry, hints)
+		}
+		return err
 	})
+}
+
+// A scoped hint can use another spelling of a directory the walk pruned.
+// Keep that spelling, but only collapse aliases of the bundle we visited.
+func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hints []string) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return
+	}
+	depth := strings.Count(absolute, string(filepath.Separator))
+	for i, hint := range hints {
+		if c.isHintCoveredExact(hint) || !strings.EqualFold(filepath.Ext(hint), ".xcframework") {
+			continue
+		}
+		// Case folding can change the number of bytes in a path component.
+		left := depth
+		for j := range hint {
+			if hint[j] != filepath.Separator {
+				continue
+			}
+			if left > 0 {
+				left--
+				continue
+			}
+			parent := hint[:j]
+			if !strings.EqualFold(parent, absolute) {
+				break
+			}
+			walked, err := entry.Info()
+			if err != nil {
+				return
+			}
+			if alias, err := os.Lstat(parent); err == nil && os.SameFile(walked, alias) {
+				hints[i] = parent
+			}
+			break
+		}
+	}
 }
 
 func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
@@ -1185,13 +1226,14 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 		}
 	}
 	artifact, state, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, baseline, collector.addError)
-	if !ok {
-		return
-	}
-	if shouldReportHintState(artifact.Path, state, threshold, snapshot) {
-		collector.claimedHints = append(collector.claimedHints, claimedHint{path: resolvedPath, info: entry})
+	// Remember the exact lookup even when unchanged. Only a reported hit
+	// can suppress other spellings that identify the same file.
+	claim := claimedHint{path: resolvedPath}
+	if ok && shouldReportHintState(artifact.Path, state, threshold, snapshot) {
+		claim.info = entry
 		collector.add(artifact)
 	}
+	collector.claimedHints = append(collector.claimedHints, claim)
 }
 
 func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
@@ -1535,28 +1577,6 @@ func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
 		return "", false
 	}
 
-	// A scoped case alias can bypass walk coverage. Keep the walk's outer
-	// bundle boundary and the alias spelling when looking up a standard output.
-	if strings.EqualFold(filepath.Ext(relativePath), ".xcframework") {
-		parts := strings.Split(relativePath, string(filepath.Separator))
-		for i, part := range parts {
-			if !strings.EqualFold(part, "build") {
-				continue
-			}
-			for _, root := range artifactRoots {
-				start := i + 1 + len(root.parts)
-				if start >= len(parts) || !slices.EqualFunc(parts[i+1:start], root.parts, strings.EqualFold) {
-					continue
-				}
-				for j := start; j < len(parts)-1; j++ {
-					if _, bundle := artifactKind(parts[j], true); bundle {
-						return filepath.Join(absoluteProjectDir, filepath.Join(parts[:j+1]...)), true
-					}
-				}
-				return absolutePath, true
-			}
-		}
-	}
 	return absolutePath, true
 }
 
