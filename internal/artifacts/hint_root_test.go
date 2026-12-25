@@ -85,8 +85,13 @@ func TestMixedProjectScanDiscardsBothSetsOfArtifacts(t *testing.T) {
 	if len(c.artifacts) != 1 || c.artifacts[0].Path != "old.jar" || c.metadata.ErrorCount != 1 {
 		t.Fatalf("expected only original candidate and a lookup error, got %v %+v", c.artifacts, c.metadata)
 	}
+	c.addError(filepath.Join(project, "private-name"), fs.ErrPermission)
 	meta := c.finishScan()
-	if len(c.artifacts) != 0 || !meta.Truncated || !meta.HintsTruncated || !meta.SnapshotTruncated || meta.ErrorCount != 2 || len(meta.Errors) != 2 || meta.Discovered != 0 || meta.Reported != 0 {
+	const want = ".: project directory changed during artifact discovery"
+	if meta.ErrorCount != 1 || len(meta.Errors) != 1 || meta.Errors[0] != want || meta.ErrorBytes != int64(len(want)) || meta.ErrorsTruncated {
+		t.Fatalf("unexpected diagnostics from rejected scan: %+v", meta)
+	}
+	if len(c.artifacts) != 0 || !meta.Truncated || !meta.HintsTruncated || !meta.SnapshotTruncated || meta.Discovered != 0 || meta.Reported != 0 {
 		t.Fatalf("mixed scan escaped validation: %+v %+v", c.artifacts, meta)
 	}
 }
@@ -112,5 +117,44 @@ func TestWalkDoesNotPublishTemporaryReplacement(t *testing.T) {
 	c.finishScan()
 	if len(c.artifacts) != 1 || c.artifacts[0].Path != "original.jar" {
 		t.Fatalf("combined different checkouts: %+v", c.artifacts)
+	}
+}
+
+func TestRejectedWalkRetriesHintAtOuterBundle(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	build := filepath.Join(project, "build")
+	bundle := filepath.Join(build, "libs", "Kit.framework")
+	nested := filepath.Join(bundle, "Nested.xcframework")
+	file := filepath.Join(build, "libs", "app.jar")
+	hints := []string{nested, file}
+	writeFile(t, filepath.Join(nested, "binary"), "replacement")
+	writeFile(t, file, "replacement")
+	scanAvailableBuildDir(build, project, c, hints)
+	if c.metadata.ErrorCount != 2 || len(c.artifacts) != 0 {
+		t.Fatalf("expected two rejected candidates: %+v", c.metadata)
+	}
+	if err := os.Rename(project, project+"-other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(project+"-old", project); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(nested, "binary"), "original")
+	writeFile(t, file, "original")
+	for _, hint := range hints {
+		addAvailableHintArtifact(hint, project, c)
+	}
+	c.finishScan()
+	if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "FRAMEWORK", "build/libs/Kit.framework") || !containsArtifact(c.artifacts, "JAR", "build/libs/app.jar") {
+		t.Fatalf("lost retried candidates or reported a nested bundle: %+v", c.artifacts)
 	}
 }
