@@ -1154,6 +1154,13 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			continue
 		}
 
+		if fastPassed, fastSkipped, ok := parseFastJUnitSuite(content); ok {
+			metadata.Parsed++
+			passedCount += fastPassed
+			metadata.SkippedTests += fastSkipped
+			continue
+		}
+
 		clear(suite.TestCases)
 		suite.TestCases = suite.TestCases[:0]
 		if err := xml.Unmarshal(content, &suite); err != nil {
