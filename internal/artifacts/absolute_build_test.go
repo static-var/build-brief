@@ -155,6 +155,38 @@ func TestCheckoutAliasParentUsesPhysicalDirectory(t *testing.T) {
 	}
 }
 
+func TestLeaveCheckoutAcrossVolumeRoots(t *testing.T) {
+	physical, alias := t.TempDir(), t.TempDir()
+	project := filepath.Join(physical, "checkout")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(physical, "shared", "app.jar"), "original")
+	writeFile(t, filepath.Join(alias, "shared", "app.jar"), "wrong volume")
+	open := func(path string) *os.Root {
+		t.Helper()
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	// Model C:\checkout reached through D:\alias without requiring a second drive.
+	c := newArtifactCollector(project)
+	defer c.closeHints()
+	c.hintRoot, c.hintAlias = open(project), project
+	c.hintParents = buildParents{{root: open(physical), rel: "."}}
+	walk := buildParents{{root: open(alias), rel: "."}, {root: c.hintRoot, rel: ".", borrowed: true}}
+	defer walk.close()
+	if err := walk.leaveCheckout(c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := walk[len(walk)-1].root.ReadFile(filepath.Join("shared", "app.jar"))
+	if err != nil || string(got) != "original" {
+		t.Fatalf("wrong volume after leaving checkout: %q, %v", got, err)
+	}
+}
+
 func TestCaseVariantCheckoutMustBeDirectory(t *testing.T) {
 	base := t.TempDir()
 	project := filepath.Join(base, "checkout")
@@ -265,6 +297,13 @@ func TestCheckoutLinkSpellings(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(upper+"/../cache", filepath.Join(base, "source/cache"))
+		if err := os.Remove(upper); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../wrapper/checkout", upper); err != nil {
+			t.Fatal(err)
+		}
+		check(upper+"/out", project+"/out")
 	} else {
 		check(variant+"/../cache", filepath.Join(base, "source/cache"))
 	}
@@ -326,7 +365,7 @@ func TestDistinctVariantRequiresCurrentCheckout(t *testing.T) {
 		writeFile(t, filepath.Join(base, name, "out/app.jar"), name)
 	}
 	hop := filepath.Join(base, "hop")
-	if err := os.Symlink("original", hop); err != nil {
+	if err := os.Symlink(filepath.Join(base, "original"), hop); err != nil {
 		t.Skip(err)
 	}
 	if err := os.Symlink("hop", project); err != nil {
@@ -335,17 +374,31 @@ func TestDistinctVariantRequiresCurrentCheckout(t *testing.T) {
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
+	output := filepath.Join(other, "out")
+	got, err := c.openAbsoluteBuild(output)
+	if err != nil {
+		t.Fatalf("unchanged checkout through relative and absolute links: %v", err)
+	}
+	if !matchesRoot(got, output) {
+		t.Error("did not open the distinct output directory")
+	}
+	got.Close()
 	if err := os.Remove(hop); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("replacement", hop); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := c.openAbsoluteBuild(filepath.Join(other, "out"))
-	if dir != nil {
-		dir.Close()
-	}
-	if !os.IsPermission(err) {
-		t.Errorf("accepted a distinct directory after redirect changed: %v", err)
+	for _, target := range []string{"replacement", "checkout"} {
+		if err := os.Symlink(target, hop); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := c.openAbsoluteBuild(output)
+		if dir != nil {
+			dir.Close()
+		}
+		if !os.IsPermission(err) {
+			t.Errorf("accepted a distinct directory through %q: %v", target, err)
+		}
+		if err := os.Remove(hop); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
