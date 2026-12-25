@@ -1,0 +1,122 @@
+package artifacts
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestAbsoluteBuildThroughDistinctCaseVariant(t *testing.T) {
+	for _, tc := range []struct {
+		name, project, variant, link string
+	}{
+		{"sibling link", "checkout", "CHECKOUT", "../gradle-cache/out"},
+		{"ancestor", "module/project", "MODULE/project", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			project := filepath.Join(base, tc.project)
+			other := filepath.Join(base, tc.variant)
+			writeFile(t, filepath.Join(project, "out/libs/app.jar"), "wrong")
+			if _, err := os.Stat(other); err == nil {
+				t.Skip("requires case-sensitive directories")
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			target := filepath.Join(other, "out")
+			if tc.link != "" {
+				if err := os.MkdirAll(other, 0700); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(other, tc.link, "libs/app.jar"), "jar")
+				if err := os.Symlink(tc.link, target); err != nil {
+					t.Skip(err)
+				}
+			} else {
+				writeFile(t, filepath.Join(target, "libs/app.jar"), "jar")
+			}
+			if err := os.Symlink(target, filepath.Join(project, "build")); err != nil {
+				t.Skip(err)
+			}
+			got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+			if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/libs/app.jar" || got.Artifacts[0].SizeBytes != 3 {
+				t.Fatalf("lost the selected external build: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAbsoluteBuildParentStepKeepsPinnedCheckout(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires Unix path resolution")
+	}
+	base := t.TempDir()
+	project := filepath.Join(base, "checkout")
+	writeFile(t, filepath.Join(project, "out/libs/app.jar"), "jar")
+	for _, name := range []string{"another", "aliases"} {
+		if err := os.Mkdir(filepath.Join(base, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../another", filepath.Join(base, "aliases", "hop")); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	check := func(prefix string, replaced bool) {
+		t.Helper()
+		target := filepath.Join(base, prefix) + "/../checkout/out"
+		link, err := c.openBuildLink("build", target)
+		if replaced && os.IsPermission(err) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("opening %q: %v", target, err)
+		}
+		defer link.root.Close()
+		info, err := link.root.Stat("libs/app.jar")
+		if err != nil || info.Size() != 3 {
+			t.Errorf("wrong checkout through %q: %v, %v", prefix, info, err)
+		}
+	}
+	check("aliases/hop", false)
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(project, "out/libs/app.jar"), "replacement")
+	check("another", true)
+	check("aliases/hop", true)
+}
+
+func TestAbsoluteBuildPreservesParentOfDeepCheckout(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires Unix path resolution")
+	}
+	base := t.TempDir()
+	for range 20 {
+		base = filepath.Join(base, "deep")
+	}
+	project := filepath.Join(base, "checkout")
+	if err := os.MkdirAll(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(base, "shared/libs/app.jar"), "jar")
+	if err := os.Symlink("checkout//", filepath.Join(base, "hop")); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	for _, target := range []string{project + "/../shared", base + "/hop/../shared"} {
+		link, err := c.openBuildLink("build", target)
+		if err != nil {
+			t.Errorf("failed to follow %q: %v", target, err)
+			continue
+		}
+		if !matchesRoot(link.root, filepath.Join(base, "shared")) {
+			t.Errorf("wrong directory via %q", target)
+		}
+		link.root.Close()
+	}
+}
