@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"build-brief/internal/gradle"
+	"build-brief/internal/runner"
 )
 
 func TestJUnitReportRejectsPipeWithoutWriter(t *testing.T) {
@@ -110,5 +111,31 @@ func TestJUnitAbsoluteLinkKeepsCheckoutSpelling(t *testing.T) {
 	data, _, err := readJUnitReport(got.rootedFiles[got.files[0]], new(bytes.Buffer))
 	if err != nil || string(data) != "<testsuite/>" {
 		t.Fatalf("wrong report: %q, %v", data, err)
+	}
+}
+
+func TestJUnitCheckoutAliasAfterParentStep(t *testing.T) {
+	project := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Skip(err)
+	}
+	writeGeneratedFile(t, filepath.Join(project, "gradlew"), "#!/bin/sh\n")
+	writeGeneratedFile(t, filepath.Join(project, "app/build/test-results/test/TEST-Local.xml"),
+		`<testsuite><testcase name="passes" classname="example.Local"/></testsuite>`)
+	cmd, err := gradle.Resolve(alias+"/app/..", "", "./gradlew")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = []string{":app:test"}
+	summary, err := Reduce(cmd, runner.Result{
+		StartTime:  time.Now().Add(-time.Minute),
+		RawLogPath: writeTestLog(t, []string{"> Task :app:test", "BUILD SUCCESSFUL in 1s"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.JUnitScan == nil || summary.JUnitScan.Parsed != 1 || summary.PassedTestCount != 1 {
+		t.Fatalf("lost report for checkout %q: %+v", cmd.ProjectDir, summary.JUnitScan)
 	}
 }

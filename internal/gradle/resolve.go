@@ -55,7 +55,7 @@ func ResolveProjectDir(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if named, err := os.Stat(clean); err == nil && os.SameFile(actual, named) {
+	if named, err := os.Lstat(clean); err == nil && named.IsDir() && os.SameFile(actual, named) {
 		return clean, nil
 	}
 	return filepath.EvalSymlinks(path)
