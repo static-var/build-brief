@@ -229,8 +229,9 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 		origPath := path
 		if !covered {
 			// A direct lookup must stop at the same outer bundle as the walk.
-			parent := filepath.Dir(root)
-			relative, _ := filepath.Rel(parent, path)
+			relative, _ := filepath.Rel(filepath.Dir(root), path)
+			// Keep the hint's spelling when Windows matches a different case.
+			parent := strings.TrimSuffix(path, relative)
 			for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
 				parent = filepath.Join(parent, part)
 				if _, ok := artifactKind(part, true); ok {
@@ -1137,6 +1138,11 @@ func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []s
 			}
 			collector.setCoverage(path, hints, false)
 			collector.addWalkError(rootDir, path, walkErr)
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			// WalkDir skips links. Retry explicit hints through the pinned project.
+			collector.setCoverage(path, hints, false)
 			return nil
 		}
 		// WalkDir can still return children after a directory read error.

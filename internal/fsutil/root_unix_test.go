@@ -72,6 +72,31 @@ func TestDirectoryLookupWithoutFDPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	got.Close()
+	t.Run("symlink followed by parent", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "checkout")
+		if err := os.Symlink(build, link); err != nil {
+			t.Fatal(err)
+		}
+		// The kernel follows the link to build before it resolves "..".
+		alias, err := os.OpenRoot(link + "/..")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer alias.Close()
+		child, err := reopenWithoutFDPath(alias, "build/test-results", h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer child.Close()
+		want, err := h.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := child.Stat(".")
+		if err != nil || !os.SameFile(want, info) {
+			t.Fatalf("lost the pinned report directory: %v", err)
+		}
+	})
 	if err := os.Chmod(build, 0700); err != nil {
 		t.Fatal(err)
 	}
