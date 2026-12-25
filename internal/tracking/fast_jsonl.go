@@ -71,13 +71,22 @@ func minPreMigrationPayloadBytes(rec Record) int {
 	return minJSONStringBytes(rec.ProjectPath) + minCmd + minJSONStringBytes(rec.Mode) + minJSONStringBytes(rec.RawLogPath)
 }
 
+func carriesPropertySyntax(command string) bool {
+	return strings.Contains(command, "-P") || strings.Contains(command, "-D") ||
+		strings.Contains(command, "--project-prop") || strings.Contains(command, "--system-prop")
+}
+
 func stableMigratedCommand(command string) string {
-	// Flattening quoted arguments can expose more quotes and whitespace.
+	// Once quoted arguments have been flattened, newly exposed property
+	// values no longer have reliable boundaries.
 	const maxPasses = 8
-	for range maxPasses {
+	for pass := 0; pass < maxPasses; pass++ {
 		next := gradle.SanitizeTrackingLine(command)
 		if next == command {
 			return command
+		}
+		if pass > 0 && (carriesPropertySyntax(command) || carriesPropertySyntax(next)) {
+			break
 		}
 		command = next
 	}
@@ -86,7 +95,8 @@ func stableMigratedCommand(command string) string {
 
 // Count escapes required by JSON, excluding the encoder's optional HTML escapes.
 func minJSONStringBytes(s string) int {
-	n := len(s)
+	// A single invalid source byte decodes to the three-byte replacement rune.
+	n := len(s) - 2*strings.Count(s, "\uFFFD")
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
@@ -165,14 +175,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 			return err
 		}
 		if encoded.Len() > maxNewRecordBytes && limit > maxNewRecordBytes {
-			if next := stableMigratedCommand(rec.Command); next != rec.Command {
-				rec.Command = next
-				encoded.Reset()
-				if err := encodeTrackingRecord(encoder, rec); err != nil {
-					return err
-				}
-			}
-			if encoded.Len() > maxNewRecordBytes && !isValidExpandedRecord(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), rec) {
+			if !isValidExpandedRecord(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), rec) {
 				return errors.New("migrated tracking record cannot be read back")
 			}
 		}
@@ -182,7 +185,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		_, err := buffer.Write(encoded.Bytes())
 		return err
 	}
-	sanitize := commandLabels(gradle.SanitizeTrackingLine)
+	sanitize := commandLabels(stableMigratedCommand)
 
 	if inFile != nil {
 		scanner := historyScanner(inFile)
@@ -288,7 +291,9 @@ func loadReportStreaming(path, projectPath string, history bool) (Report, error)
 	if projectPath != "" {
 		cleanProject = filepath.Clean(projectPath)
 	}
-	normalize := commandLabels(normalizeHistoricCommand)
+	normalize := commandLabels(func(command string) string {
+		return normalizeHistoricCommand(stableMigratedCommand(command))
+	})
 
 	var summary Summary
 	commandStats := make(map[string]*CommandAggregate, 16)

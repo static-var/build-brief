@@ -514,6 +514,15 @@ func TestExpandedHistoryAcceptsEmptyPropertyValues(t *testing.T) {
 	}
 }
 
+func TestExpandedHistoryKeepsMalformedUTF8(t *testing.T) {
+	invalid := strings.Repeat("\xff", 128)
+	checkExpandedHistory(t, `gradle --tests "Some'  Test`+invalid+`"`, "gradle --tests Some Test"+strings.Repeat("\uFFFD", 128))
+}
+
+func TestExpandedHistoryRedactsAmbiguousProperties(t *testing.T) {
+	checkExpandedHistory(t, `gradle --tests "Some'  Test -Ppassword=privateWord extraWord"`, "<redacted legacy command>")
+}
+
 func checkExpandedHistory(t *testing.T, command, want string) {
 	t.Helper()
 	setTrackingEnv(t)
@@ -523,11 +532,18 @@ func checkExpandedHistory(t *testing.T, command, want string) {
 	}
 	now := time.Now().UTC()
 	prefix := fmt.Sprintf(`{"timestamp":%q,"command":%q,"saved_tokens":33,"project_path":"<`, now.Format(time.RFC3339Nano), command)
+	prefix = strings.ReplaceAll(prefix, `\xff`, "\xff")
 	const suffix = `"}` + "\n"
 	// Fill the legacy line to the exact limit before sanitization and JSON escaping.
 	line := prefix + strings.Repeat("x", maxNewRecordBytes-len(prefix)-len(suffix)) + suffix
 	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if want == "<redacted legacy command>" {
+		original, err := LoadReport("", true)
+		if err != nil || len(original.Recent) != 1 || original.Recent[0].Command != want {
+			t.Errorf("ambiguous label visible in original report")
+		}
 	}
 	for i := range 2 {
 		if err := RecordRun(Record{Timestamp: now, Command: "gradle check"}); err != nil {
@@ -536,6 +552,12 @@ func checkExpandedHistory(t *testing.T, command, want string) {
 		report, err := LoadReport("", false)
 		if err != nil || report.Summary.TotalCommands != i+2 || report.Summary.TotalSaved != 33 {
 			t.Fatalf("legacy row lost after write %d: %+v, %v", i+1, report.Summary, err)
+		}
+		if want == "<redacted legacy command>" {
+			raw, err := os.ReadFile(path)
+			if err != nil || strings.Contains(string(raw), "privateWord") || strings.Contains(string(raw), "extraWord") {
+				t.Errorf("property text retained after write %d", i+1)
+			}
 		}
 		buckets := report.Summary.ByCommand
 		if len(buckets) != 2 || buckets[0].Command != want || buckets[0].SavedTokens != 33 {
