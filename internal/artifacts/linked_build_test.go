@@ -285,6 +285,13 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 	project := t.TempDir()
 	target := filepath.Join(project, "real")
 	writeFile(t, filepath.Join(target, "libs/app.jar"), "jar")
+	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "apk")
+	writeFile(t, filepath.Join(target, "shared/kotlin-classes/App.class"), "cls")
+	for name, alias := range map[string]string{"outputs": "../real/./shared", "tmp": "../build/shared"} {
+		if err := os.Symlink(alias, filepath.Join(target, name)); err != nil {
+			t.Skip(err)
+		}
+	}
 	build := filepath.Join(project, "build")
 	if err := os.Symlink("real", build); err != nil {
 		t.Skip(err)
@@ -310,6 +317,18 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 	info, err := root.Lstat(rel)
 	if err != nil || info.Size() != 3 {
 		t.Fatalf("did not keep original output: %v, %v", info, err)
+	}
+	for _, path := range []string{"outputs/apk/app.apk", "tmp/kotlin-classes/App.class"} {
+		_, suffix, _ := strings.Cut(path, "/")
+		writeFile(t, filepath.Join(target, "shared", suffix), "replacement")
+		root, rel, err := c.artifactLocation(filepath.Join(build, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := root.Lstat(rel)
+		if err != nil || info.Size() != 3 {
+			t.Errorf("lost the selected build for %q: %v, %v", path, info, err)
+		}
 	}
 }
 
@@ -353,18 +372,23 @@ func TestLinkedOutputWithParentStepAfterAlias(t *testing.T) {
 	if filepath.Separator == '\\' {
 		t.Skip("requires Unix path resolution")
 	}
-	for _, absolute := range []bool{false, true} {
+	for _, mode := range []string{"relative", "absolute hop", "absolute outputs", "hop inside build"} {
 		project := t.TempDir()
 		for _, dir := range []string{"real-build", "sub/deeper"} {
 			if err := os.MkdirAll(filepath.Join(project, dir), 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		hop := "sub/deeper"
-		if absolute {
-			hop = filepath.Join(project, hop)
+		hop, dest, outputs := "hop", "sub/deeper", "../hop/../shared"
+		switch mode {
+		case "absolute hop":
+			dest = filepath.Join(project, dest)
+		case "absolute outputs":
+			outputs = project + "/hop/../shared"
+		case "hop inside build":
+			hop, dest, outputs = "real-build/hop", "../sub/deeper", "hop/../shared"
 		}
-		for path, target := range map[string]string{"build": "real-build", "real-build/outputs": "../hop/../shared", "hop": hop} {
+		for path, target := range map[string]string{"build": "real-build", "real-build/outputs": outputs, hop: dest} {
 			if err := os.Symlink(target, filepath.Join(project, path)); err != nil {
 				t.Skip(err)
 			}
@@ -373,7 +397,7 @@ func TestLinkedOutputWithParentStepAfterAlias(t *testing.T) {
 		writeFile(t, filepath.Join(project, "shared/apk/app.apk"), "wrong file")
 		got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
 		if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" || got.Artifacts[0].SizeBytes != 3 {
-			t.Errorf("wrong output for hop %q: %+v", hop, got)
+			t.Errorf("wrong output for %s: %+v", mode, got)
 		}
 	}
 }

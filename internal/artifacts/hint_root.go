@@ -39,6 +39,7 @@ type rootedArtifactEntry struct {
 type linkedBuildRoot struct {
 	aliases     []string
 	projectPath string
+	projectLink string
 	dir         string
 	root        *os.Root
 }
@@ -88,6 +89,25 @@ func absoluteBuildPath(target string) string {
 	return volume + sep + strings.Join(kept, sep)
 }
 
+// Strip only a verified prefix. A suffix can contain a link followed by "..".
+func buildSuffix(root *os.Root, target string, names ...string) (string, bool) {
+	sep := string(filepath.Separator)
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		base := strings.TrimSuffix(name, sep)
+		if len(target) < len(base) || len(target) > len(base) && target[len(base)] != filepath.Separator {
+			continue
+		}
+		prefix := target[:len(base)]
+		if prefix == base || filepath.Separator == '\\' && strings.EqualFold(prefix, base) && matchesRoot(root, prefix) {
+			return "." + target[len(base):], true
+		}
+	}
+	return "", false
+}
+
 // Resolve the link text once. The build link itself can change mid-scan.
 func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
 	project := c.hintRoot
@@ -96,23 +116,11 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 	name := target
 	if filepath.IsAbs(target) {
 		target = absoluteBuildPath(target)
-		for _, checkout := range []string{project.Name(), c.hintAlias} {
-			if checkout == "" {
-				continue
-			}
-			base := strings.TrimSuffix(checkout, sep)
-			if len(target) < len(base) || len(target) > len(base) && target[len(base)] != filepath.Separator {
-				continue
-			}
-			prefix := target[:len(base)]
-			if prefix != base && (filepath.Separator != '\\' || !strings.EqualFold(prefix, base) || !matchesRoot(project, prefix)) {
-				continue
-			}
-			name = "." + target[len(base):]
+		if local, ok := buildSuffix(project, target, project.Name(), c.hintAlias); ok {
+			name = local
 			if up, err := filepath.Rel(parent, "."); err == nil && up != "." {
 				name = up + sep + name
 			}
-			break
 		}
 	}
 	var dir *os.Root
@@ -133,7 +141,7 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 	if dir == nil {
 		return nil, fs.ErrPermission
 	}
-	link := &linkedBuildRoot{root: dir}
+	link := &linkedBuildRoot{root: dir, projectLink: rel}
 	// An output may point back through the original build link.
 	for _, checkout := range []string{project.Name(), c.hintAlias} {
 		if checkout != "" {
@@ -227,34 +235,81 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 	if err != nil {
 		return link.root, rel, nil
 	}
-	if local, ok := localAlias(target, link.aliases...); ok {
-		return link.root, filepath.Join(local, rest), nil
+	root, dir, err := c.linkedOutputDir(target)
+	if err != nil {
+		return nil, "", err
 	}
-	if link.projectPath == "" || filepath.IsLocal(target) {
-		return link.root, rel, nil
-	}
-	var local string
-	if filepath.IsAbs(target) {
-		var ok bool
-		local, ok = localAlias(target, c.hintRoot.Name(), c.hintAlias)
-		if !ok {
-			return nil, "", fs.ErrPermission
+	return root, filepath.Join(dir, rest), nil
+}
+
+// Resolve only the intermediate directory link. Follow a link before its
+// parent step, and switch back to the selected build whenever we enter it.
+func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, error) {
+	link := c.linkedBuild
+	root, dir := link.root, "."
+	hops := 0
+	var resolve func(string) error
+	resolve = func(path string) error {
+		hops++
+		if hops > 40 {
+			return fs.ErrPermission
 		}
-	} else if filepath.Clean(target) != target {
-		// A parent step after a link applies to its destination. Let the
-		// pinned checkout resolve each component in order.
-		sep := string(filepath.Separator)
-		return c.hintRoot, link.projectPath + sep + target + sep + rest, nil
-	} else {
-		local = filepath.Join(link.projectPath, target)
-		if !filepath.IsLocal(local) {
-			return nil, "", fs.ErrPermission
+		if filepath.IsAbs(path) {
+			path = absoluteBuildPath(path)
+			if rel, ok := buildSuffix(link.root, path, link.aliases...); ok {
+				root, dir, path = link.root, ".", rel
+			} else if rel, ok := buildSuffix(c.hintRoot, path, c.hintRoot.Name(), c.hintAlias); ok && link.projectPath != "" {
+				root, dir, path = c.hintRoot, ".", rel
+			} else {
+				return fs.ErrPermission
+			}
 		}
+		for part := range strings.SplitSeq(filepath.FromSlash(path), string(filepath.Separator)) {
+			switch part {
+			case "", ".":
+				continue
+			case "..":
+				if dir != "." {
+					dir = filepath.Dir(dir)
+				} else if root == link.root && link.projectPath != "" && link.projectPath != "." {
+					root, dir = c.hintRoot, filepath.Dir(link.projectPath)
+				} else {
+					return fs.ErrPermission
+				}
+				continue
+			}
+			next := filepath.Join(dir, part)
+			if root == c.hintRoot && (next == link.projectPath || next == link.projectLink) {
+				root, dir = link.root, "."
+				continue
+			}
+			info, err := root.Lstat(next)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				dir = next
+				continue
+			}
+			if info.Mode()&fs.ModeSymlink == 0 {
+				return syscall.ENOTDIR
+			}
+			to, err := root.Readlink(next)
+			if err != nil {
+				return err
+			}
+			if err := resolve(to); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if within, err := filepath.Rel(link.projectPath, local); err == nil && filepath.IsLocal(within) {
-		return link.root, filepath.Join(within, rest), nil
+	err := resolve(target)
+	// Keep the target's private path out of scan diagnostics.
+	if e, ok := err.(*fs.PathError); ok {
+		err = e.Err
 	}
-	return c.hintRoot, filepath.Join(local, rest), nil
+	return root, dir, err
 }
 
 func (c *artifactCollector) addWalkError(rootDir, path string, err error) {
