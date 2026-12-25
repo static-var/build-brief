@@ -204,3 +204,32 @@ func TestWalkJUnitTestResultsDirsPreservesLexicalOrderAndStopsEarly(t *testing.T
 		t.Fatalf("expected early stop at 2 visits, got %d", len(partial))
 	}
 }
+
+func TestUnscopedJUnitWalkIgnoresCheckoutAncestors(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "build", "test-results", "checkout")
+	writeGeneratedFile(t, filepath.Join(project, "src", "TEST-fixture.xml"), "<testsuite/>")
+	real := filepath.Join(project, "build", "test-results", "test", "TEST-Actual.xml")
+	writeGeneratedFile(t, real, "<testsuite/>")
+	got := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, semanticInvocation{})
+	if !reflect.DeepEqual(got.files, []string{real}) {
+		t.Fatalf("reports = %v, want only %s", got.files, real)
+	}
+}
+
+func TestUnscopedJUnitWalkThroughSearchableBuild(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "app", "build")
+	report := filepath.Join(build, "test-results", "test", "TEST-Readable.xml")
+	writeGeneratedFile(t, report, "<testsuite/>")
+	if err := os.Chmod(build, 0111); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(build, 0755) })
+	if _, err := os.ReadDir(build); err == nil {
+		t.Skip("directory is still listable")
+	}
+	got := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, semanticInvocation{})
+	if !reflect.DeepEqual(got.files, []string{report}) || got.errorCount != 0 {
+		t.Fatalf("expected readable reports inside searchable build directory, got %+v", got)
+	}
+}

@@ -24,12 +24,27 @@ func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshO
 	stopped := false
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if path != projectDir && entry != nil && entry.IsDir() && entry.Name() == "build" && os.IsPermission(walkErr) {
+				// A searchable directory can expose test-results without allowing a listing.
+				ok := visitJUnitResults(path, func(results string, err error) bool {
+					if err != nil {
+						addSelectionError(selection, projectDir, results, err)
+						return true
+					}
+					return walkJUnitReportTree(projectDir, results, threshold, freshOnly, matchesScope, onStale, candidates, selection)
+				})
+				if !ok {
+					stopped = true
+					return fs.SkipAll
+				}
+				return filepath.SkipDir
+			}
 			if isJUnitScanErrorPath(projectDir, path) {
 				addSelectionError(selection, projectDir, path, walkErr)
 			}
 			return nil
 		}
-		if isJUnitReportPath(path, entry.Name()) {
+		if isJUnitReportPath(projectDir, path, entry.Name()) {
 			if matchesScope != nil && !matchesScope(path) {
 				return nil
 			}
@@ -101,6 +116,21 @@ func filterAndSortJUnitSubdirs(children []fs.DirEntry) []fs.DirEntry {
 	return dirs
 }
 
+func visitJUnitResults(path string, visit func(string, error) bool) bool {
+	testResults := filepath.Join(path, "test-results")
+	trInfo, err := os.Lstat(testResults)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return visit(testResults, err)
+		}
+		return true
+	}
+	if !trInfo.IsDir() {
+		return true
+	}
+	return visit(testResults, nil)
+}
+
 func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, done <-chan struct{}, visit func(string, error) bool) bool {
 	if done != nil {
 		select {
@@ -113,18 +143,7 @@ func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, done <-chan 
 		return true
 	}
 	if entry.Name() == "build" {
-		testResults := filepath.Join(path, "test-results")
-		trInfo, err := os.Lstat(testResults)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				return visit(testResults, err)
-			}
-			return true
-		}
-		if !trInfo.IsDir() {
-			return true
-		}
-		return visit(testResults, nil)
+		return visitJUnitResults(path, visit)
 	}
 	if artifacts.ShouldSkipDir(entry) {
 		return true

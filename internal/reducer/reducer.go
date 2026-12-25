@@ -1301,9 +1301,11 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 		return findReusedJUnitReportFiles(projectDir, startedAt, invocation)
 	}
 
+	var selectors []string
 	var matchesScope func(string) bool
 	if invocation.hasTaskEvents {
-		matchesScope = junitScopeMatcher(projectDir, invocation.activeTasks.values, invocation.ExcludedTasks)
+		selectors = invocation.activeTasks.values
+		matchesScope = junitScopeMatcher(projectDir, selectors, invocation.ExcludedTasks)
 	}
 	// Cached tasks are a subset of active tasks. Keep a bounded fallback
 	// during the fresh scan, and discard it on any fresh result or scan error.
@@ -1317,7 +1319,7 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 			}
 		}
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, invocation.activeTasks.values, matchesScope, onStale)
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, selectors, matchesScope, onStale)
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1638,13 +1640,13 @@ func shouldReadJUnitReportsOnFailure(summary *Summary) bool {
 	return false
 }
 
-func isJUnitReportPath(path, fileName string) bool {
+func isJUnitReportPath(projectDir, path, fileName string) bool {
 	if !strings.HasPrefix(fileName, "TEST-") || !strings.HasSuffix(fileName, ".xml") {
 		return false
 	}
 
-	path = filepath.ToSlash(path)
-	return strings.Contains(path, "/build/test-results/")
+	relative, err := filepath.Rel(projectDir, path)
+	return err == nil && strings.Contains("/"+filepath.ToSlash(relative), "/build/test-results/")
 }
 
 func shouldCaptureContextLine(text string) bool {
