@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"build-brief/internal/fsutil"
 )
 
 const (
@@ -262,7 +264,7 @@ func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) 
 		if claimed.path == path {
 			return false
 		}
-		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && os.SameFile(claimed.info, info) {
+		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && fsutil.SameFile(claimed.info, info) {
 			return false
 		}
 	}

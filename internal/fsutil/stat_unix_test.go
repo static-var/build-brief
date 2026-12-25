@@ -50,7 +50,8 @@ func TestStatConfinedFileNeedsOnlySearchPermission(t *testing.T) {
 			}
 			defer root.Close()
 			info, err := StatConfinedFile(root, "build/outputs/out.jar")
-			if err != nil || info == nil || !os.SameFile(want, info) || info.Size() != 5 {
+			if err != nil || info == nil || !SameFile(want, info) || !SameFile(info, want) || info.Size() != 5 ||
+				!info.ModTime().Equal(want.ModTime()) || info.Mode() != want.Mode() || info.Name() != want.Name() {
 				t.Fatalf("stat unreadable archive: %v, %v", info, err)
 			}
 			if info, _ := StatConfinedFile(root, "build/outputs/linked.jar"); info != nil {
@@ -60,7 +61,7 @@ func TestStatConfinedFileNeedsOnlySearchPermission(t *testing.T) {
 	}
 }
 
-func TestStatConfinedFileRejectsReplacedProject(t *testing.T) {
+func TestStatConfinedFileUsesPinnedProjectAfterReplacement(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"original", "replacement"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
@@ -85,7 +86,20 @@ func TestStatConfinedFileRejectsReplacedProject(t *testing.T) {
 	if err := os.Symlink("replacement", alias); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := StatConfinedFile(root, "out.jar"); info != nil || !os.IsPermission(err) {
-		t.Fatalf("expected rejection after alias replacement, got %v, %v", info, err)
+	want, err := os.Lstat(filepath.Join(dir, "original", "out.jar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := StatConfinedFile(root, "out.jar")
+	if err != nil || !SameFile(want, info) || info.Size() != int64(len("original")) {
+		t.Fatalf("expected original file after alias replacement, got %v, %v", info, err)
+	}
+	again, err := StatConfinedFile(root, "out.jar")
+	if err != nil || !SameFile(info, again) {
+		t.Fatalf("lost original file identity: %v, %v", again, err)
+	}
+	other, err := os.Lstat(filepath.Join(alias, "out.jar"))
+	if err != nil || SameFile(info, other) {
+		t.Fatalf("expected a different file at the replacement path, got %v, %v", other, err)
 	}
 }

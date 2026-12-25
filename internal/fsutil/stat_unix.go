@@ -5,6 +5,7 @@ package fsutil
 import (
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -33,14 +34,52 @@ func StatConfinedFile(project *os.Root, rel string) (os.FileInfo, error) {
 		return nil, os.ErrPermission
 	}
 
-	// os.SameFile needs a native FileInfo. Accept it only for the inode
-	// identified through the pinned directory.
-	info, err := os.Lstat(filepath.Join(project.Name(), rel))
-	if err != nil {
-		return nil, err
+	return &confinedFileInfo{name: filepath.Base(rel), stat: st}, nil
+}
+
+type confinedFileInfo struct {
+	name string
+	stat unix.Stat_t
+}
+
+func (f *confinedFileInfo) Name() string       { return f.name }
+func (f *confinedFileInfo) Size() int64        { return int64(f.stat.Size) }
+func (f *confinedFileInfo) ModTime() time.Time { return time.Unix(f.stat.Mtim.Unix()) }
+func (f *confinedFileInfo) IsDir() bool        { return false }
+func (f *confinedFileInfo) Sys() any {
+	copy := f.stat
+	return &copy
+}
+
+func (f *confinedFileInfo) Mode() os.FileMode {
+	mode := os.FileMode(f.stat.Mode & 0777)
+	if f.stat.Mode&unix.S_ISUID != 0 {
+		mode |= os.ModeSetuid
 	}
-	if err := verifyIdentity(info, &st); err != nil {
-		return nil, err
+	if f.stat.Mode&unix.S_ISGID != 0 {
+		mode |= os.ModeSetgid
 	}
-	return info, nil
+	if f.stat.Mode&unix.S_ISVTX != 0 {
+		mode |= os.ModeSticky
+	}
+	return mode
+}
+
+// SameFile compares native and descriptor-relative hint metadata.
+func SameFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	left, leftConfined := a.(*confinedFileInfo)
+	right, rightConfined := b.(*confinedFileInfo)
+	switch {
+	case leftConfined && rightConfined:
+		return left.stat.Dev == right.stat.Dev && left.stat.Ino == right.stat.Ino
+	case leftConfined:
+		return verifyIdentity(b, &left.stat) == nil
+	case rightConfined:
+		return verifyIdentity(a, &right.stat) == nil
+	default:
+		return os.SameFile(a, b)
+	}
 }

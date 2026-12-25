@@ -133,5 +133,5 @@ func (c *artifactCollector) sameHintFile(path string, info fs.FileInfo) bool {
 		return false
 	}
 	defer hint.close()
-	return os.SameFile(hint.info, info)
+	return fsutil.SameFile(hint.info, info)
 }
