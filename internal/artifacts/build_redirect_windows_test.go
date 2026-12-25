@@ -52,10 +52,17 @@ func localAliasDir(t *testing.T, path string) string {
 	}
 	defer dir.Close()
 
-	// Resolve junctions before checking which drive holds the fixture.
+	// Normalizing an SMB path can require access to every parent directory.
+	const fileNameOpened = 0x8
+	localFixturePath(t, dir, fileNameOpened)
+	return localFixturePath(t, dir, 0)
+}
+
+func localFixturePath(t *testing.T, dir *os.File, flags uint32) string {
+	t.Helper()
 	buf := make([]uint16, windows.MAX_PATH)
 	for {
-		n, err := windows.GetFinalPathNameByHandle(windows.Handle(dir.Fd()), &buf[0], uint32(len(buf)), 0)
+		n, err := windows.GetFinalPathNameByHandle(windows.Handle(dir.Fd()), &buf[0], uint32(len(buf)), flags)
 		if err == windows.ERROR_PATH_NOT_FOUND {
 			t.Skip("temporary directory has no DOS drive mapping")
 		}
