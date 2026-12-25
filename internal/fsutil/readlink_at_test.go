@@ -45,4 +45,19 @@ func TestSearchOnlyOutputLookup(t *testing.T) {
 	if got, err := ReadlinkConfined(root, "gate/inside/link"); err != nil || got != target {
 		t.Fatalf("got target %q, %v", got, err)
 	}
+	expected, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := LookupSearchChild(root, "gate/inside", expected, "link")
+	if err != nil || got != target {
+		t.Fatalf("link under selected parent: %q, %v", got, err)
+	}
+	other, err := root.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := LookupSearchChild(root, "gate/inside", other, "link"); !os.IsPermission(err) || got != "" {
+		t.Fatalf("link under unverified parent: %q, %v", got, err)
+	}
 }
