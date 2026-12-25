@@ -1297,6 +1297,10 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 		return findReusedJUnitReportFiles(projectDir, startedAt, invocation)
 	}
 
+	var matchesScope func(string) bool
+	if invocation.hasTaskEvents {
+		matchesScope = junitScopeMatcher(projectDir, invocation.activeTasks.values, invocation.ExcludedTasks)
+	}
 	// Cached tasks are a subset of active tasks. Keep a bounded fallback
 	// during the fresh scan, and discard it on any fresh result or scan error.
 	reusedReports := junitReportSelection{reused: true}
@@ -1309,21 +1313,7 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 			}
 		}
 	}
-	var selection junitReportSelection
-	if invocation.hasTaskEvents && !invocation.activeTasks.truncated {
-		if taskDirs, ok := directJUnitTaskDirs(invocation.activeTasks.values, invocation.ExcludedTasks); ok {
-			selection = findJUnitReportFilesInTaskDirs(projectDir, taskDirs, startedAt, true, onStale)
-		} else {
-			matchesScope := junitScopeMatcher(projectDir, invocation.activeTasks.values, invocation.ExcludedTasks)
-			selection = findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
-		}
-	} else {
-		var matchesScope func(string) bool
-		if invocation.hasTaskEvents {
-			matchesScope = junitScopeMatcher(projectDir, invocation.activeTasks.values, invocation.ExcludedTasks)
-		}
-		selection = findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
-	}
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1359,16 +1349,7 @@ func reusedJUnitScope(projectDir string, invocation semanticInvocation) func(str
 }
 
 func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
-	var selection junitReportSelection
-	if invocation.hasTaskEvents && !invocation.cachedTasks.truncated {
-		if taskDirs, ok := directJUnitTaskDirs(invocation.cachedTasks.values, invocation.ExcludedTasks); ok {
-			selection = findJUnitReportFilesInTaskDirs(projectDir, taskDirs, startedAt, false, nil)
-		} else {
-			selection = findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
-		}
-	} else {
-		selection = findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
-	}
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
 	selection.reused = true
 	if invocation.hasTaskEvents && invocation.cachedTasks.truncated {
 		selection.truncated = true

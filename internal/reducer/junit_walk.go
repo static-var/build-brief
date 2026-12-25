@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -19,43 +18,7 @@ type junitDirEvent struct {
 	err  error
 }
 
-func findJUnitReportFilesInTaskDirs(projectDir string, taskDirs []string, startedAt time.Time, freshOnly bool, onStale func(string)) junitReportSelection {
-	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
-	threshold := startedAt.Add(-junitTimeSkew)
-	candidates := 0
-	for _, relDir := range taskDirs {
-		taskDir := filepath.Join(projectDir, filepath.FromSlash(relDir))
-		info, err := os.Lstat(taskDir)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				addSelectionError(&selection, projectDir, taskDir, err)
-			}
-			continue
-		}
-		if !info.IsDir() || hasSymlinkAncestor(projectDir, relDir) {
-			continue
-		}
-		if !walkJUnitReportTree(projectDir, taskDir, threshold, freshOnly, nil, onStale, &candidates, &selection) {
-			break
-		}
-	}
-	return selection
-}
-
-// hasSymlinkAncestor checks each parent segment of relDir under projectDir so
-// direct task-dir lookup never traverses a symlinked directory that
-// filepath.WalkDir would skip.
-func hasSymlinkAncestor(projectDir, relDir string) bool {
-	cur := projectDir
-	for _, seg := range strings.Split(relDir, "/") {
-		cur = filepath.Join(cur, seg)
-		info, err := os.Lstat(cur)
-		if err != nil || !info.IsDir() {
-			return true
-		}
-	}
-	return false
-}
+const junitStreamChannelCap = 16
 
 func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string), candidates *int, selection *junitReportSelection) bool {
 	stopped := false
@@ -111,7 +74,7 @@ func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshO
 }
 
 func readDirUnsorted(path string) ([]fs.DirEntry, error) {
-	f, err := os.Open(path)
+	f, err := openDirOnly(path)
 	if err != nil {
 		return nil, err
 	}
@@ -138,11 +101,27 @@ func filterAndSortJUnitSubdirs(children []fs.DirEntry) []fs.DirEntry {
 	return dirs
 }
 
-func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, visit func(string, error) bool) bool {
+func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, done <-chan struct{}, visit func(string, error) bool) bool {
+	if done != nil {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+	}
 	if !entry.IsDir() {
 		return true
 	}
 	if entry.Name() == "build" {
+		// Check for nested project under a directory named "build" (e.g.
+		// build/build/test-results) as well as build/test-results itself,
+		// preserving lexical order ("build" < "test-results").
+		nestedBuild := filepath.Join(path, "build")
+		if nbInfo, nbErr := os.Lstat(nestedBuild); nbErr == nil && nbInfo.IsDir() {
+			if !walkJUnitTestResultsSequential(nestedBuild, fs.FileInfoToDirEntry(nbInfo), done, visit) {
+				return false
+			}
+		}
 		testResults := filepath.Join(path, "test-results")
 		trInfo, err := os.Lstat(testResults)
 		if err != nil {
@@ -166,16 +145,18 @@ func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, visit func(s
 		}
 	}
 	for _, child := range filterAndSortJUnitSubdirs(children) {
-		if !walkJUnitTestResultsSequential(filepath.Join(path, child.Name()), child, visit) {
+		if !walkJUnitTestResultsSequential(filepath.Join(path, child.Name()), child, done, visit) {
 			return false
 		}
 	}
 	return true
 }
 
-// walkJUnitTestResultsDirs discovers only build/test-results directories in
-// lexical walk order, avoiding source file sorting, source file path joins,
-// and non-test build output directories such as intermediates and classes.
+// walkJUnitTestResultsDirs discovers build/test-results directories in lexical
+// walk order while avoiding source file sorting and non-test build outputs.
+// It fans out at the first directory level with at least 4 subdirs using a
+// worker-sized window of bounded channels and cancels immediately if visit
+// returns false.
 func walkJUnitTestResultsDirs(projectDir string, visit func(string, error) bool) {
 	info, err := os.Lstat(projectDir)
 	if err != nil {
@@ -183,23 +164,32 @@ func walkJUnitTestResultsDirs(projectDir string, visit func(string, error) bool)
 		return
 	}
 	rootEntry := fs.FileInfoToDirEntry(info)
-	if !rootEntry.IsDir() {
+	if !rootEntry.IsDir() || artifacts.ShouldSkipDir(rootEntry) {
 		return
 	}
-	if rootEntry.Name() == "build" || artifacts.ShouldSkipDir(rootEntry) {
-		walkJUnitTestResultsSequential(projectDir, rootEntry, visit)
-		return
-	}
-	children, err := readDirUnsorted(projectDir)
+	walkJUnitContainer(projectDir, rootEntry.Name() == "build", true, visit)
+}
+
+func walkJUnitContainer(dirPath string, namedBuild, allowParallel bool, visit func(string, error) bool) bool {
+	children, err := readDirUnsorted(dirPath)
 	if err != nil {
-		if !visit(projectDir, err) {
-			return
+		if !visit(dirPath, err) {
+			return false
 		}
 	}
 	dirs := filterAndSortJUnitSubdirs(children)
 	if len(dirs) == 0 {
-		return
+		return true
 	}
+
+	visitChild := func(child fs.DirEntry, done <-chan struct{}, emit func(string, error) bool) bool {
+		childPath := filepath.Join(dirPath, child.Name())
+		if namedBuild && child.Name() == "test-results" {
+			return emit(childPath, nil)
+		}
+		return walkJUnitTestResultsSequential(childPath, child, done, emit)
+	}
+
 	workers := runtime.GOMAXPROCS(0)
 	if workers > 8 {
 		workers = 8
@@ -207,127 +197,81 @@ func walkJUnitTestResultsDirs(projectDir string, visit func(string, error) bool)
 	if workers > len(dirs) {
 		workers = len(dirs)
 	}
-	if workers <= 1 || len(dirs) < 4 {
+	if !allowParallel || workers <= 1 || len(dirs) < 4 {
 		for _, child := range dirs {
-			if !walkJUnitTestResultsSequential(filepath.Join(projectDir, child.Name()), child, visit) {
-				return
+			childPath := filepath.Join(dirPath, child.Name())
+			if namedBuild && child.Name() == "test-results" {
+				if !visit(childPath, nil) {
+					return false
+				}
+				continue
+			}
+			// If a single container directory holds the modules (e.g. feature/module000..),
+			// allow fan-out one level deeper.
+			if allowParallel && len(dirs) == 1 && child.Name() != "build" && !artifacts.ShouldSkipDir(child) {
+				if !walkJUnitContainer(childPath, false, true, visit) {
+					return false
+				}
+				continue
+			}
+			if !walkJUnitTestResultsSequential(childPath, child, nil, visit) {
+				return false
 			}
 		}
-		return
+		return true
 	}
 
-	buckets := make([][]junitDirEvent, len(dirs))
-	jobs := make(chan int, len(dirs))
-	for i := range dirs {
-		jobs <- i
-	}
-	close(jobs)
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(done) }) }
 
+	type slot struct {
+		ch chan junitDirEvent
+	}
+	active := make([]slot, 0, workers)
+	nextToLaunch := 0
 	var wg sync.WaitGroup
-	for range workers {
+
+	launch := func(idx int) slot {
+		ch := make(chan junitDirEvent, junitStreamChannelCap)
+		child := dirs[idx]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				child := dirs[idx]
-				var events []junitDirEvent
-				walkJUnitTestResultsSequential(filepath.Join(projectDir, child.Name()), child, func(p string, e error) bool {
-					events = append(events, junitDirEvent{path: p, err: e})
+			defer close(ch)
+			visitChild(child, done, func(p string, e error) bool {
+				select {
+				case ch <- junitDirEvent{path: p, err: e}:
 					return true
-				})
-				buckets[idx] = events
-			}
+				case <-done:
+					return false
+				}
+			})
 		}()
+		return slot{ch: ch}
 	}
+
+	for nextToLaunch < len(dirs) && len(active) < workers {
+		active = append(active, launch(nextToLaunch))
+		nextToLaunch++
+	}
+
+	stopped := false
+	for len(active) > 0 {
+		cur := active[0]
+		active = active[1:]
+		for ev := range cur.ch {
+			if !stopped && !visit(ev.path, ev.err) {
+				stopped = true
+				stop()
+			}
+		}
+		if !stopped && nextToLaunch < len(dirs) {
+			active = append(active, launch(nextToLaunch))
+			nextToLaunch++
+		}
+	}
+	stop()
 	wg.Wait()
-
-	for _, events := range buckets {
-		for _, ev := range events {
-			if !visit(ev.path, ev.err) {
-				return
-			}
-		}
-	}
-}
-
-func directJUnitTaskDirs(selectors, excludedTasks []string) ([]string, bool) {
-	if len(selectors) == 0 {
-		return nil, true
-	}
-	seen := make(map[string]struct{}, len(selectors))
-	dirs := make([]string, 0, len(selectors))
-	for _, selector := range selectors {
-		lastColon := strings.LastIndex(selector, ":")
-		if lastColon < 0 {
-			return nil, false
-		}
-		reportTask := selector[lastColon+1:]
-		if reportTask == "" || reportTask == "." || reportTask == ".." || strings.ContainsAny(reportTask, `/\`) {
-			continue
-		}
-		selectedProject := strings.ReplaceAll(strings.TrimPrefix(selector[:lastColon], ":"), ":", "/")
-		if selectedProject != "" {
-			skip := false
-			for _, seg := range strings.Split(selectedProject, "/") {
-				switch seg {
-				case "build":
-					return nil, false
-				case "", ".", "..", ".git", ".gradle", ".idea", ".vscode", "node_modules", "buildSrc":
-					skip = true
-				}
-				if skip {
-					break
-				}
-			}
-			if skip {
-				continue
-			}
-		}
-		excluded := false
-		for _, ex := range excludedTasks {
-			if junitTaskMatches(ex, selectedProject, reportTask) {
-				excluded = true
-				break
-			}
-		}
-		if excluded {
-			continue
-		}
-		rel := "build/test-results/" + reportTask
-		if selectedProject != "" {
-			rel = selectedProject + "/" + rel
-		}
-		if _, ok := seen[rel]; ok {
-			continue
-		}
-		seen[rel] = struct{}{}
-		dirs = append(dirs, rel)
-	}
-	sort.Slice(dirs, func(i, j int) bool {
-		return compareSlashPathOrder(dirs[i], dirs[j]) < 0
-	})
-	return dirs, true
-}
-
-// compareSlashPathOrder compares slash-separated relative paths segment by
-// segment to match filepath.WalkDir lexical traversal order.
-func compareSlashPathOrder(left, right string) int {
-	for left != "" && right != "" {
-		lSeg, lRest, _ := strings.Cut(left, "/")
-		rSeg, rRest, _ := strings.Cut(right, "/")
-		if lSeg != rSeg {
-			if lSeg < rSeg {
-				return -1
-			}
-			return 1
-		}
-		left, right = lRest, rRest
-	}
-	if left == right {
-		return 0
-	}
-	if left == "" {
-		return -1
-	}
-	return 1
+	return !stopped
 }

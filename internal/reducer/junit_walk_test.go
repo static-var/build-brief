@@ -1,6 +1,7 @@
 package reducer
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,23 +10,93 @@ import (
 	"time"
 )
 
-func TestDirectJUnitTaskDirsLexicalOrderMatchesWalkDir(t *testing.T) {
-	dirs, ok := directJUnitTaskDirs([]string{":app-extra:test", ":app:test", ":app:unit:test"}, nil)
-	if !ok {
-		t.Fatalf("expected direct task dirs to succeed")
+func TestSelectJUnitReportFilesRejectsTraversalSelectors(t *testing.T) {
+	outer := t.TempDir()
+	project := filepath.Join(outer, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// Segment-wise order: "app" < "app-extra" (even though '-' < '/' as bytes).
-	want := []string{
-		"app/build/test-results/test",
-		"app/unit/build/test-results/test",
-		"app-extra/build/test-results/test",
-	}
-	if !reflect.DeepEqual(dirs, want) {
-		t.Fatalf("got %v, want %v", dirs, want)
+	writeGeneratedFile(t, filepath.Join(outer, "outside", "build", "test-results", "test", "TEST-Secret.xml"), "<testsuite/>")
+
+	invocation := analyzeSemanticInvocation([]string{"test"})
+	invocation.observeTask(`> Task :..\outside:test`)
+	invocation.observeTask(`> Task :../outside:test`)
+
+	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
+	if len(sel.files) != 0 {
+		t.Fatalf("expected traversal selector not to escape projectDir, got %+v", sel)
 	}
 }
 
-func TestDirectJUnitTaskDirsSkipsSymlinkedDirectoryAndSurfacesBrokenReportLink(t *testing.T) {
+func TestSelectJUnitReportFilesNestedBuildProject(t *testing.T) {
+	project := t.TempDir()
+	report := filepath.Join(project, "build", "build", "test-results", "test", "TEST-Nested.xml")
+	writeGeneratedFile(t, report, "<testsuite/>")
+
+	invocation := analyzeSemanticInvocation([]string{":build:test"})
+	invocation.observeTask("> Task :build:test")
+
+	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
+	if len(sel.files) != 1 || sel.files[0] != report {
+		t.Fatalf("expected nested :build:test report %q, got %+v", report, sel)
+	}
+}
+
+func TestSelectJUnitReportFilesCheckoutNamedBuild(t *testing.T) {
+	parent := t.TempDir()
+	project := filepath.Join(parent, "build")
+	report := filepath.Join(project, "build", "test-results", "test", "TEST-A.xml")
+	writeGeneratedFile(t, report, "<testsuite/>")
+
+	invocation := analyzeSemanticInvocation([]string{"test"})
+	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
+	if len(sel.files) != 1 || sel.files[0] != report {
+		t.Fatalf("expected report %q inside checkout named build, got %+v", report, sel)
+	}
+}
+
+func TestSelectJUnitReportFilesRootSymlinkAndRegularFileAncestor(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	realRoot := t.TempDir()
+	writeGeneratedFile(t, filepath.Join(realRoot, "app", "build", "test-results", "test", "TEST-A.xml"), "<testsuite/>")
+	symlinkRoot := filepath.Join(t.TempDir(), "project-link")
+	if err := os.Symlink(realRoot, symlinkRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	invocation := analyzeSemanticInvocation([]string{"test"})
+	invocation.observeTask("> Task :app:test")
+
+	sel := selectJUnitReportFiles(symlinkRoot, time.Now().Add(-time.Minute), false, invocation)
+	if len(sel.files) != 0 || sel.errorCount != 0 {
+		t.Fatalf("expected symlinked project root to be skipped cleanly, got %+v", sel)
+	}
+
+	// Regular file at app/build must be skipped without recording ENOTDIR.
+	proj2 := t.TempDir()
+	writeGeneratedFile(t, filepath.Join(proj2, "app", "build"), "not a directory")
+	sel2 := selectJUnitReportFiles(proj2, time.Now().Add(-time.Minute), false, invocation)
+	if len(sel2.files) != 0 || sel2.errorCount != 0 {
+		t.Fatalf("expected regular file ancestor to produce no scan errors, got %+v", sel2)
+	}
+}
+
+func TestSelectJUnitReportFilesExactCaseOnCaseInsensitiveFS(t *testing.T) {
+	project := t.TempDir()
+	writeGeneratedFile(t, filepath.Join(project, "App", "build", "test-results", "test", "TEST-A.xml"), "<testsuite/>")
+
+	invocation := analyzeSemanticInvocation([]string{"test"})
+	invocation.observeTask("> Task :app:test")
+
+	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
+	if len(sel.files) != 0 {
+		t.Fatalf("expected :app:test not to match on-disk App directory, got %+v", sel)
+	}
+}
+
+func TestSelectJUnitReportFilesSkipsSymlinkedDirectoryAndSurfacesBrokenReportLink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires elevated privileges on Windows")
 	}
@@ -56,13 +127,13 @@ func TestDirectJUnitTaskDirsSkipsSymlinkedDirectoryAndSurfacesBrokenReportLink(t
 	}
 }
 
-func TestWalkJUnitTestResultsDirsPreservesLexicalOrderAcrossParallelWorkers(t *testing.T) {
+func TestWalkJUnitTestResultsDirsPreservesLexicalOrderAndStopsEarly(t *testing.T) {
 	project := t.TempDir()
-	mods := []string{"m05", "m01", "m04", "m02", "m03", "m06", "m00"}
-	for _, m := range mods {
-		writeGeneratedFile(t, filepath.Join(project, m, "build", "test-results", "test", "TEST-A.xml"), "<testsuite/>")
-		writeGeneratedFile(t, filepath.Join(project, m, "build", "intermediates", "a.class"), "x")
-		writeGeneratedFile(t, filepath.Join(project, m, "src", "main", "A.java"), "class A{}")
+	for i := 0; i < 12; i++ {
+		mod := fmt.Sprintf("m%02d", (i*7)%12)
+		writeGeneratedFile(t, filepath.Join(project, mod, "build", "test-results", "test", "TEST-A.xml"), "<testsuite/>")
+		writeGeneratedFile(t, filepath.Join(project, mod, "build", "intermediates", "a.class"), "x")
+		writeGeneratedFile(t, filepath.Join(project, mod, "src", "main", "A.java"), "class A{}")
 	}
 	var got []string
 	walkJUnitTestResultsDirs(project, func(p string, err error) bool {
@@ -76,16 +147,24 @@ func TestWalkJUnitTestResultsDirsPreservesLexicalOrderAcrossParallelWorkers(t *t
 		got = append(got, filepath.ToSlash(rel))
 		return true
 	})
-	want := []string{
-		"m00/build/test-results",
-		"m01/build/test-results",
-		"m02/build/test-results",
-		"m03/build/test-results",
-		"m04/build/test-results",
-		"m05/build/test-results",
-		"m06/build/test-results",
+	want := make([]string, 12)
+	for i := range want {
+		want[i] = fmt.Sprintf("m%02d/build/test-results", i)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	// Stopping after 2 results must stop invoking visit immediately.
+	var partial []string
+	walkJUnitTestResultsDirs(project, func(p string, err error) bool {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		partial = append(partial, p)
+		return len(partial) < 2
+	})
+	if len(partial) != 2 {
+		t.Fatalf("expected early stop at 2 visits, got %d", len(partial))
 	}
 }
