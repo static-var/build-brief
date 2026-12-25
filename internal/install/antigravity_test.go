@@ -51,6 +51,8 @@ func TestDetectAntigravity(t *testing.T) {
 	}
 }
 
+const pluginPermissionsSupported = runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"
+
 func TestInstallAntigravityPlugin(t *testing.T) {
 	home := t.TempDir()
 	setFakeHome(t, home)
@@ -86,6 +88,12 @@ func TestInstallAntigravityPlugin(t *testing.T) {
 		}
 		executable = func() (string, error) { return binary, nil }
 		installed, failures := InstallGlobal(selected)
+		if !pluginPermissionsSupported {
+			if _, err := os.Lstat(root); !os.IsNotExist(err) || len(installed) != 0 || len(failures) != 1 {
+				t.Fatalf("expected rejection before plugin creation: %v, %v, %v", installed, failures, err)
+			}
+			return
+		}
 		if len(failures) != 0 || len(installed) != 1 || !strings.Contains(installed[0], root) {
 			t.Fatalf("installed %v, failures %v", installed, failures)
 		}
@@ -139,6 +147,9 @@ func TestAntigravityRejectsMissingTarget(t *testing.T) {
 }
 
 func TestAntigravityRejectsRelocatedPlugin(t *testing.T) {
+	if !pluginPermissionsSupported {
+		t.Skip("plugin installation requires directory permission checks")
+	}
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
 	plugins := filepath.Join(home, "plugins")
@@ -246,6 +257,9 @@ func TestAntigravityRejectsLinkedDirectories(t *testing.T) {
 }
 
 func TestAntigravityReplacesLinkedFiles(t *testing.T) {
+	if !pluginPermissionsSupported {
+		t.Skip("plugin installation requires directory permission checks")
+	}
 	for name, link := range map[string]func(string, string) error{"symlink": os.Symlink, "hardlink": os.Link} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()

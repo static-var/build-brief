@@ -1,9 +1,13 @@
-//go:build !unix && !windows
+//go:build !darwin && !linux && !windows
 
 package install
 
-import "os"
+import (
+	"fmt"
+	"os"
+	"runtime"
+)
 
-func pluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
-	return root.Stat(".")
+func pluginDirectoryInfo(*os.Root) (os.FileInfo, error) {
+	return nil, fmt.Errorf("cannot verify Antigravity plugin directory permissions on %s", runtime.GOOS)
 }
