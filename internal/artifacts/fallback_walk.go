@@ -19,11 +19,10 @@ func (c *artifactCollector) collectFallback(hints []string) {
 			c.addError(filepath.Join(c.projectDir, filepath.FromSlash(rel)), err)
 			return nil
 		}
-		name := entry.Name()
 		if rel == "." {
-			name = filepath.Base(c.projectDir)
+			entry = hintEntry{entry, filepath.Base(c.projectDir)}
 		}
-		if name == "build" && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) {
+		if entry.Name() == "build" && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) {
 			build := filepath.Join(c.projectDir, filepath.FromSlash(rel))
 			if closeLink := c.bindBuildLink(build); closeLink != nil {
 				defer closeLink()
@@ -64,14 +63,22 @@ func (c *artifactCollector) scanFallbackRoot(path string, hints []string) {
 
 // Open class, codegen and package directories relative to the selected
 // checkout or its explicitly linked Gradle build directory.
-func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error) {
+func (c *artifactCollector) outputPath(path string) (*os.Root, string, error) {
 	base, root := c.projectDir, c.hintRoot
 	if link := c.linkedBuild; link != nil {
 		base, root = link.dir, link.root
 	}
 	rel, err := filepath.Rel(base, path)
 	if err != nil || !filepath.IsLocal(rel) {
-		return nil, fs.ErrPermission
+		return nil, "", fs.ErrPermission
+	}
+	return root, rel, nil
+}
+
+func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error) {
+	root, rel, err := c.outputPath(path)
+	if err != nil {
+		return nil, err
 	}
 	info, err := root.Lstat(rel)
 	if os.IsNotExist(err) || err == nil && !info.IsDir() {
