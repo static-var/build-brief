@@ -20,6 +20,9 @@ func TestSearchDirectoryWithoutSearchFlag(t *testing.T) {
 	if err := os.Symlink("outputs", filepath.Join(build, "via")); err != nil {
 		t.Skip(err)
 	}
+	if err := os.WriteFile(filepath.Join(build, "file"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(build, 0111); err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +44,19 @@ func TestSearchDirectoryWithoutSearchFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dir.Close()
-	if alias, err := dir.Lstat("via"); err != nil || alias.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("missing intermediate link: %v, %v", alias, err)
+	if alias, err := dir.Lstat("via"); alias != nil || !os.IsPermission(err) {
+		t.Fatalf("read metadata through an unpinned parent: %v, %v", alias, err)
 	}
-	if link, err := dir.Readlink("via"); !os.IsPermission(err) && (err != nil || link != "outputs") {
-		t.Fatalf("unexpected link target: %q, %v", link, err)
+	if link, err := dir.Readlink("via"); link != "" || !os.IsPermission(err) {
+		t.Fatalf("read link through an unpinned parent: %q, %v", link, err)
 	}
-	if other, err := dir.OpenDir("via/apk"); other != nil || err == nil {
-		t.Fatalf("unverified alias treated as an absent or valid output: %v, %v", other, err)
+	for _, name := range []string{"via/apk", "file/apk", "missing", "missing/apk"} {
+		if other, err := dir.OpenDir(name); other != nil || !os.IsPermission(err) {
+			t.Fatalf("unverified prefix %q treated as absent or valid: %v, %v", name, other, err)
+		}
+	}
+	if other, err := dir.OpenDir("outputs/missing"); other != nil || err != nil {
+		t.Fatalf("missing child under a verified directory: %v, %v", other, err)
 	}
 	expected, err := os.Stat(path)
 	if err != nil {

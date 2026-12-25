@@ -96,11 +96,14 @@ func (d *SearchDirectory) openDir(rel string, access int) (*os.File, error) {
 		} else {
 			child, err = openChildDirWithAccess(parent, name, flags)
 		}
+		if more && (err == unix.ELOOP || err == unix.ENOTDIR) {
+			// Some kernels report ENOTDIR for a no-follow open of a link.
+			if err != unix.ENOTDIR || !nonDirectory(parent, name) {
+				err = os.ErrPermission
+			}
+		}
 		if parent != d.dir {
 			parent.Close()
-		}
-		if more && (err == unix.ELOOP || err == unix.ENOTDIR) {
-			return nil, os.ErrPermission
 		}
 		if err != nil || !more {
 			return child, err
@@ -109,21 +112,25 @@ func (d *SearchDirectory) openDir(rel string, access int) (*os.File, error) {
 	}
 }
 
+func nonDirectory(parent *os.File, name string) bool {
+	st, err := searchStatAt(parent, name)
+	kind := st.Mode & unix.S_IFMT
+	return err == nil && kind != unix.S_IFDIR && kind != unix.S_IFLNK
+}
+
 func (d *SearchDirectory) openVerifiedChild(name string) (*os.File, error) {
 	if err := d.verify(); err != nil {
 		return nil, os.ErrPermission
 	}
 	fd, err := openThroughSearchOnly(int(d.dir.Fd()), d.name, name)
 	if err != nil {
-		if d.verify() != nil {
-			return nil, os.ErrPermission
-		}
-		return nil, err
+		// Without a child handle we cannot prove which build lacked it.
+		return nil, os.ErrPermission
 	}
 	child := os.NewFile(uintptr(fd), name)
 	if err := d.verifyAt(child, ".."); err != nil {
 		child.Close()
-		return nil, err
+		return nil, os.ErrPermission
 	}
 	return child, nil
 }
@@ -134,10 +141,7 @@ func (d *SearchDirectory) parentOf(rel string) (*os.File, string, error) {
 	}
 	if filepath.Dir(rel) == "." {
 		if d.name != "" {
-			if err := d.verify(); err != nil {
-				return nil, "", os.ErrPermission
-			}
-			rel = filepath.Join(d.name, rel)
+			return nil, "", os.ErrPermission
 		}
 		return d.dir, rel, nil
 	}
@@ -154,9 +158,6 @@ func (d *SearchDirectory) Lstat(rel string) (os.FileInfo, error) {
 		defer parent.Close()
 	}
 	st, err := searchStatAt(parent, name)
-	if parent == d.dir && d.name != "" && d.verify() != nil {
-		return nil, os.ErrPermission
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -171,9 +172,5 @@ func (d *SearchDirectory) Readlink(rel string) (string, error) {
 	if parent != d.dir {
 		defer parent.Close()
 	}
-	target, err := readSearchLink(parent, name)
-	if parent == d.dir && d.name != "" && d.verify() != nil {
-		return "", os.ErrPermission
-	}
-	return target, err
+	return readSearchLink(parent, name)
 }
