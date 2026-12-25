@@ -1169,19 +1169,18 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 }
 
 func readJUnitReport(path string, rooted rootedReport) ([]byte, bool, error) {
-	var (
-		file *os.File
-		err  error
-	)
-	if rooted.root != nil {
-		file, err = rooted.root.Open(rooted.rel)
-	} else {
-		file, err = os.Open(path)
-	}
+	file, err := openJUnitReport(path, rooted)
 	if err != nil {
 		return nil, false, err
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("expected a regular JUnit report file")
+	}
 
 	content, err := io.ReadAll(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
 	if err != nil {
@@ -1275,7 +1274,7 @@ func (selection *junitReportSelection) add(path string) {
 	}
 }
 
-func (selection *junitReportSelection) addRooted(path string, rooted rootedReport) {
+func (selection *junitReportSelection) addRooted(path string, rooted rootedReport, roots *checkoutRoot) {
 	selection.discovered++
 	if len(selection.files) < maxJUnitReportFiles {
 		selection.files = append(selection.files, path)
@@ -1284,6 +1283,7 @@ func (selection *junitReportSelection) addRooted(path string, rooted rootedRepor
 				selection.rootedFiles = make(map[string]rootedReport)
 			}
 			selection.rootedFiles[path] = rooted
+			roots.track(rooted.root)
 		}
 	} else {
 		selection.truncated = true
@@ -1349,7 +1349,7 @@ func selectJUnitReportFilesWithRoot(projectDir string, startedAt time.Time, allo
 		matches := reusedJUnitScope(projectDir, invocation)
 		onStale = func(path string, rooted rootedReport) {
 			if matches(path) {
-				reusedReports.addRooted(path, rooted)
+				reusedReports.addRooted(path, rooted, root)
 			}
 		}
 	}

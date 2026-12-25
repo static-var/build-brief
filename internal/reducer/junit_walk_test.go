@@ -390,3 +390,25 @@ func TestPermissionFallbackConfinesDiscoveryAndReadsToCheckout(t *testing.T) {
 		}
 	})
 }
+
+func TestKeepOnlySelectedJUnitRoots(t *testing.T) {
+	project := t.TempDir()
+	roots := &checkoutRoot{}
+	defer roots.close()
+	var selection junitReportSelection
+	candidates := 0
+	for i := range 12 {
+		build := filepath.Join(project, fmt.Sprint(i), "build")
+		dir := filepath.Join(build, "test-results", "test")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if i == 3 {
+			writeGeneratedFile(t, filepath.Join(dir, "TEST-Selected.xml"), "<testsuite/>")
+		}
+		walkSearchableBuildResults(project, build, time.Time{}, false, nil, nil, &candidates, &selection, roots)
+	}
+	if len(roots.roots) != 1 || len(selection.files) != 1 {
+		t.Fatalf("kept %d roots for %d reports, want one of each", len(roots.roots), len(selection.files))
+	}
+}

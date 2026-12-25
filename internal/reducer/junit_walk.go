@@ -20,17 +20,18 @@ type rootedReport struct {
 }
 
 type checkoutRoot struct {
-	roots []*os.Root
+	roots map[*os.Root]bool
 }
 
 func (c *checkoutRoot) track(r *os.Root) {
-	if r != nil {
-		c.roots = append(c.roots, r)
+	if c.roots == nil {
+		c.roots = make(map[*os.Root]bool)
 	}
+	c.roots[r] = true
 }
 
 func (c *checkoutRoot) close() {
-	for _, r := range c.roots {
+	for r := range c.roots {
 		_ = r.Close()
 	}
 	c.roots = nil
@@ -118,7 +119,11 @@ func walkSearchableBuildResults(projectDir, buildPath string, threshold time.Tim
 	if trRoot == nil {
 		return true
 	}
-	root.track(trRoot)
+	defer func() {
+		if !root.roots[trRoot] {
+			_ = trRoot.Close()
+		}
+	}()
 	return walkRootedJUnitReportTree(projectDir, resultsPath, threshold, freshOnly, matchesScope, onStale, candidates, selection, root, trRoot)
 }
 
@@ -174,7 +179,7 @@ func walkRootedJUnitReportTree(projectDir, resultsPath string, threshold time.Ti
 					return nil
 				}
 			}
-			selection.addRooted(fullPath, rootedReport{root: r, rel: nativeRel})
+			selection.addRooted(fullPath, rootedReport{root: r, rel: nativeRel}, root)
 			return nil
 		}
 		if relPath != "." && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
@@ -398,4 +403,12 @@ func walkJUnitContainer(dirPath string, namedBuild, allowParallel bool, visit fu
 	stop()
 	wg.Wait()
 	return !stopped
+}
+
+func openJUnitReport(path string, rooted rootedReport) (*os.File, error) {
+	const flags = os.O_RDONLY | reportNonblock
+	if rooted.root != nil {
+		return rooted.root.OpenFile(rooted.rel, flags, 0)
+	}
+	return os.OpenFile(path, flags, 0)
 }
