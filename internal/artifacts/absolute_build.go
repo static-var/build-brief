@@ -140,7 +140,7 @@ func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os
 			default:
 				// Own the handle for an intermediate volume until the next switch.
 				parents.close()
-				volume, err := os.OpenRoot(path)
+				volume, err := openBuildVolume(path, checkAlias)
 				if err != nil {
 					return nil, err
 				}
