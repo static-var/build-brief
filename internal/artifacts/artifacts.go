@@ -991,10 +991,12 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 		}
 		if entry.IsDir() {
 			artifact, state, ok := buildArtifact(path, entry, projectDir)
-			if ok && shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
-				if collector.add(artifact) {
-					return filepath.SkipDir
+			if ok {
+				if shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
+					collector.add(artifact)
 				}
+				// Capture records the whole bundle, including its nested outputs, as one artifact.
+				return filepath.SkipDir
 			}
 			return nil
 		}

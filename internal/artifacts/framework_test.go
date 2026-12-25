@@ -1,0 +1,28 @@
+package artifacts
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestStandardRootTreatsFrameworkAsOneArtifact(t *testing.T) {
+	project := t.TempDir()
+	before := Capture(project)
+	const wrapper = "app/build/XCFrameworks/Wrapper.framework"
+	const kit = wrapper + "/Kit.xcframework"
+	writeFile(t, filepath.Join(project, wrapper, "Info.plist"), "outer")
+	writeFile(t, filepath.Join(project, kit, "Info.plist"), "kit")
+	hints := []string{kit}
+	generated := FindGeneratedWithMetadata(project, time.Time{}, before, hints)
+	available := FindAvailableWithMetadata(project, hints)
+	for _, result := range [][]Artifact{generated.Artifacts, available.Artifacts} {
+		if len(result) != 1 || result[0] != (Artifact{Kind: "FRAMEWORK", Path: wrapper, SizeBytes: 8}) {
+			t.Fatalf("expected a single bundle, got %+v", result)
+		}
+	}
+	unchanged := FindGeneratedWithMetadata(project, time.Time{}, Capture(project), hints)
+	if unchanged.Metadata.Discovered != 0 || len(unchanged.Artifacts) != 0 {
+		t.Fatalf("unchanged bundle contents appear as new artifacts: %+v", unchanged)
+	}
+}
