@@ -3,6 +3,7 @@ package artifacts
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -395,6 +396,66 @@ func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
 	if got := FindGeneratedWithMetadata(project, started, bigBefore, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
 		t.Fatalf("missed an in-place rewrite after many directories: %+v", got)
 	}
+	// The parent sorts beyond the directory limit, but its first file is tracked.
+	nested := filepath.Join(project, bigKit, fmt.Sprintf("dir-%03d", maxBundleEvidenceDirs), "output")
+	writeFile(t, nested, "old")
+	beforeDeletion := Capture(project)
+	if err := os.Remove(nested); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, beforeDeletion, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
+		t.Fatal("missed deletion under an untracked directory while hidden remained unreadable")
+	}
+}
+
+func TestPartialDirectoryReadRetainsReturnedFiles(t *testing.T) {
+	root := t.TempDir()
+	for i := range maxBundleEvidenceMembers {
+		writeFile(t, filepath.Join(root, fmt.Sprintf("file-%03d", i)), "old")
+	}
+	dir := filepath.Join(root, "partial")
+	seen := filepath.Join(dir, "seen")
+	hidden := filepath.Join(dir, "hidden")
+	writeFile(t, seen, "old")
+	writeFile(t, hidden, "unreadable at capture")
+	hideSeen := false
+	partial := func(root string, visit fs.WalkDirFunc) error {
+		return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if path == hidden || (hideSeen && path == seen) {
+				return nil
+			}
+			if err := visit(path, entry, err); err != nil {
+				return err
+			}
+			if path == dir {
+				return visit(path, entry, fs.ErrPermission)
+			}
+			return nil
+		})
+	}
+	start := time.Now()
+	before := directorySnapshot(root, start, true, nil, nil, partial)
+	if !before.partial || before.bundle == nil {
+		t.Fatal("expected partial snapshot")
+	}
+	check := func(want bool) {
+		t.Helper()
+		for name, walk := range map[string]func(string, fs.WalkDirFunc) error{"partial": partial, "recovered": filepath.WalkDir} {
+			after := directorySnapshot(root, start, false, before.bundle, nil, walk)
+			if snapshotChanged(before, after, start) != want {
+				t.Errorf("%s scan: expected changed=%t", name, want)
+			}
+		}
+	}
+	check(false)
+	hideSeen = true
+	less := directorySnapshot(root, start, false, before.bundle, nil, partial)
+	if snapshotChanged(before, less, start) {
+		t.Fatal("losing access to a returned file was reported as a deletion")
+	}
+	hideSeen = false
+	writeFile(t, seen, "rewritten")
+	check(true)
 }
 
 func TestRejectedAliasesDoNotClaimHints(t *testing.T) {
