@@ -150,3 +150,31 @@ func TestJUnitCheckoutRejectsReplacedDirectory(t *testing.T) {
 		t.Fatal("opened a different checkout after inspection")
 	}
 }
+
+func TestJUnitRejectsCheckoutLinkToOriginalAfterDiscovery(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	build := filepath.Join(project, "app", "build")
+	writeGeneratedFile(t, filepath.Join(build, "test-results", "test", "TEST-Local.xml"), "<testsuite/>")
+	info, err := junitCheckoutInfo(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := openJUnitCheckout(project, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := &checkoutRoot{project: root}
+	defer roots.close()
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(project+"-old", project); err != nil {
+		t.Skip(err)
+	}
+	sel := junitReportSelection{}
+	w := junitWalk{projectDir: project, selection: &sel, roots: roots}
+	w.results(build)
+	if len(sel.files) != 0 {
+		t.Fatal("accepted results through a substituted checkout link")
+	}
+}

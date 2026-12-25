@@ -92,6 +92,29 @@ func openJUnitCheckout(path string, expected fs.FileInfo) (*os.Root, error) {
 	return nil, errors.New("project directory changed during JUnit discovery")
 }
 
+// JUnit discovery excludes linked checkouts, even when the link points
+// back to the original directory. Check the name before reopening results.
+func (c *checkoutRoot) openReportDirectory(rel string) (*os.Root, error) {
+	current, err := junitCheckoutInfo(filepath.Clean(c.project.Name()))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !current.IsDir() || current.Mode()&fs.ModeSymlink != 0 {
+		return nil, nil
+	}
+	pinned, err := c.project.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(current, pinned) {
+		return nil, errors.New("project directory changed during JUnit discovery")
+	}
+	return fsutil.OpenConfinedDirectory(c.project, rel)
+}
+
 // Absolute targets must name this checkout. Keep the rest verbatim so the
 // filesystem resolves components in order, including links followed by "..".
 func linkTarget(projectDir, link, target string) (string, error) {
@@ -170,7 +193,7 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 			if parent == "" || parent != filepath.Clean(parent) || !filepath.IsLocal(parent) {
 				return rootedReport{}, err
 			}
-			r, openErr := fsutil.OpenConfinedDirectory(c.project, parent)
+			r, openErr := c.openReportDirectory(parent)
 			if openErr != nil {
 				return rootedReport{}, openErr
 			}
@@ -214,7 +237,7 @@ func (w *junitWalk) results(buildPath string) bool {
 	if err != nil || !filepath.IsLocal(rel) {
 		return true
 	}
-	r, err := fsutil.OpenConfinedDirectory(w.roots.project, rel)
+	r, err := w.roots.openReportDirectory(rel)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			addSelectionError(w.selection, w.projectDir, resultsPath, err)
