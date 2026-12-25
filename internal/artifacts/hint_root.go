@@ -361,7 +361,7 @@ func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, er
 				root, dir = link.root, "."
 				continue
 			}
-			info, err := root.Lstat(next)
+			info, err := fsutil.LstatConfined(root, next)
 			if err != nil {
 				return err
 			}
@@ -372,7 +372,7 @@ func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, er
 			if info.Mode()&fs.ModeSymlink == 0 {
 				return syscall.ENOTDIR
 			}
-			to, err := root.Readlink(next)
+			to, err := fsutil.ReadlinkConfined(root, next)
 			if err != nil {
 				return err
 			}

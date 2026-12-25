@@ -457,3 +457,28 @@ func TestCaseVariantBuildCannotReopenReplacedCheckout(t *testing.T) {
 		t.Fatalf("unexpected identity error: %v", err)
 	}
 }
+
+func TestLinkedOutputsUnderSearchOnlyDirectory(t *testing.T) {
+	project := t.TempDir()
+	gate := filepath.Join(project, "gate")
+	writeFile(t, filepath.Join(gate, "shared/apk/app.apk"), "apk")
+	if err := os.Mkdir(filepath.Join(project, "real"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"build": "real", "real/outputs": "../gate/via", "gate/via": "shared"} {
+		if err := os.Symlink(target, filepath.Join(project, name)); err != nil {
+			t.Skip(err)
+		}
+	}
+	if err := os.Chmod(gate, 0111); err != nil {
+		t.Skip(err)
+	}
+	defer os.Chmod(gate, 0700)
+	if _, err := os.ReadDir(gate); err == nil {
+		t.Skip("requires a search-only directory")
+	}
+	got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+	if len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
+		t.Fatalf("lost an accessible output: %+v", got)
+	}
+}

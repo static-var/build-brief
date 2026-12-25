@@ -4,6 +4,10 @@ package fsutil
 
 import "os"
 
+func LstatConfined(project *os.Root, rel string) (os.FileInfo, error) {
+	return project.Lstat(rel)
+}
+
 func StatConfinedFile(project *os.Root, rel string) (os.FileInfo, error) {
 	return project.Lstat(rel)
 }
