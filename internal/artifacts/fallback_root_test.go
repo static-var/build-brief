@@ -119,3 +119,35 @@ func TestAssemblyScanUsesOriginalCheckoutDuringReplacement(t *testing.T) {
 		t.Errorf("incomplete unscoped search: %+v, %+v", meta, all.artifacts)
 	}
 }
+
+func TestLinkedBuildCountsDuringCheckoutReplacement(t *testing.T) {
+	for _, absolute := range []bool{false, true} {
+		project := filepath.Join(t.TempDir(), "project")
+		output := filepath.Join(project, "output")
+		writeFile(t, filepath.Join(output, "classes", "Original.class"), "java")
+		writeFile(t, filepath.Join(output, "generated", strings.Repeat("d/", 20), "Generated.kt"), "kotlin")
+		writeFile(t, filepath.Join(output, "libs", "original.jar"), "original")
+		target := "output"
+		if absolute {
+			target = output
+		}
+		build := filepath.Join(project, "build")
+		if err := os.Symlink(target, build); err != nil {
+			t.Skip(err)
+		}
+		c := newArtifactCollector(project)
+		c.pinHints()
+		t.Cleanup(c.closeHints)
+		if err := os.Rename(project, project+"-old"); err != nil {
+			t.Skip(err)
+		}
+		writeFile(t, filepath.Join(output, "libs", "other.jar"), "replacement")
+		var classes, generated int
+		scanBuildDir(build, project, time.Time{}, Snapshot{}, c, nil, &classes, &generated)
+		all := c.fallbackCollector(nil)
+		all.collectFallback(nil)
+		if classes != 1 || generated != 1 || len(all.artifacts) != 1 || all.artifacts[0].Path != "build/libs/original.jar" {
+			t.Fatalf("incorrect linked outputs for %q: classes %d, generated %d, artifacts %+v", target, classes, generated, all.artifacts)
+		}
+	}
+}
