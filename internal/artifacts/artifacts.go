@@ -198,9 +198,8 @@ func (c *artifactCollector) addCoverage(rootDir string, hints []string) {
 	if !ok {
 		return
 	}
-	for _, hint := range hints {
-		path, ok := resolveArtifactHintPath(c.projectDir, hint)
-		if ok && pathWithin(root, path) {
+	for _, path := range hints {
+		if pathWithin(root, path) {
 			c.coverageRoots = append(c.coverageRoots, root)
 			return
 		}
@@ -229,6 +228,10 @@ func absoluteCleanPath(path string) (string, bool) {
 }
 
 func pathWithin(root, path string) bool {
+	// Both paths are clean and absolute. Windows compares path components without regard to case.
+	if filepath.Separator == '/' && !strings.HasPrefix(path, root) {
+		return false
+	}
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
 		return false
@@ -464,7 +467,7 @@ func FindGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 }
 
 func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string) GeneratedResult {
-	hints, hintsTruncated := boundScanHints(hints)
+	hints, hintsTruncated := resolveScanHints(projectDir, hints)
 	threshold := startedAt.Add(-artifactTimeSkew)
 	collector := newArtifactCollector(projectDir)
 	collector.metadata.HintsTruncated = hintsTruncated
@@ -517,7 +520,7 @@ func FindAvailableWithMetadata(projectDir string, hints []string) AvailableResul
 }
 
 func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes []string) AvailableResult {
-	hints, hintsTruncated := boundScanHints(hints)
+	hints, hintsTruncated := resolveScanHints(projectDir, hints)
 	collector := newScopedArtifactCollector(projectDir, projectPrefixes)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.Truncated = hintsTruncated
@@ -550,6 +553,17 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 
 	metadata := collector.finish()
 	return AvailableResult{Artifacts: collector.artifacts, Metadata: metadata}
+}
+
+func resolveScanHints(projectDir string, hints []string) ([]string, bool) {
+	bounded, truncated := boundScanHints(hints)
+	resolved := bounded[:0]
+	for _, hint := range bounded {
+		if path, ok := resolveArtifactHintPath(projectDir, hint); ok {
+			resolved = append(resolved, path)
+		}
+	}
+	return resolved, truncated
 }
 
 func boundScanHints(hints []string) ([]string, bool) {
@@ -1055,12 +1069,7 @@ func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnaps
 	return count
 }
 
-func addHintArtifact(hint, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector) {
-	resolvedPath, ok := resolveArtifactHintPath(projectDir, hint)
-	if !ok {
-		return
-	}
-
+func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector) {
 	entry, err := os.Lstat(resolvedPath)
 	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
 		return
@@ -1082,12 +1091,7 @@ func addHintArtifact(hint, projectDir string, threshold time.Time, snapshot Snap
 	collector.add(artifact)
 }
 
-func addAvailableHintArtifact(hint, projectDir string, collector *artifactCollector) {
-	resolvedPath, ok := resolveArtifactHintPath(projectDir, hint)
-	if !ok {
-		return
-	}
-
+func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
 	entry, err := os.Lstat(resolvedPath)
 	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
 		return
