@@ -5,6 +5,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 var hintFinderPairs = []struct {
@@ -74,11 +76,55 @@ func FuzzASCIIHintFinders(f *testing.F) {
 	})
 }
 
+func TestOnlyKelvinAndLongSFoldToASCII(t *testing.T) {
+	t.Parallel()
+
+	for r := rune(utf8.RuneSelf); r <= unicode.MaxRune; r++ {
+		if r == '\u212a' || r == '\u017f' {
+			continue
+		}
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < utf8.RuneSelf {
+				t.Fatalf("unexpected non-ASCII rune U+%04X folds to ASCII U+%04X", r, f)
+			}
+		}
+	}
+}
+
+func TestNonASCIIHintFindersMatchPatterns(t *testing.T) {
+	t.Parallel()
+
+	samples := []string{
+		"Größe: /Users/josé/project/build/libs/app.jar",
+		"出力: '/tmp/日本語/app.apk' と build/out.tar.gz",
+		"file:///Users/müller/app.xcframework/ios/Core.framework",
+		"emoji 🔥 /tmp/🚀/demo.aar:next",
+		"invalid utf8 /tmp/\xff\xfe/bad.jar 'q\x80.apk'",
+		"relative café/build/libs/app.jar",
+		"non-ascii boundary /tmp/app.jaré /tmp/app.jar_x",
+	}
+	for _, sample := range samples {
+		assertHintFindersAgree(t, sample)
+	}
+}
+
+func FuzzUnicodeHintFinders(f *testing.F) {
+	f.Add("Größe: /Users/josé/project/build/libs/app.jar")
+	f.Add("'/tmp/日本語/a.apk /tmp/café/b.tar.gz' ../x.klib")
+	f.Add("/tmp/\xff/app.jar")
+	f.Fuzz(func(t *testing.T, text string) {
+		if len(text) > 256 || strings.Contains(text, "\u212a") || strings.Contains(text, "\u017f") {
+			return
+		}
+		assertHintFindersAgree(t, text)
+	})
+}
+
 func TestScanHintsFoldsNonASCIILetters(t *testing.T) {
 	t.Parallel()
 
 	var got []string
-	ScanHints("wrote build/app.ap\u212a and \u212a:/b.jar", 0, 0, func(hint string) { got = append(got, hint) })
+	ScanHints("wrote build/app.ap\u212a and \u212a:/b.jar and file://x/c.kt\u017f", 0, 0, func(hint string) { got = append(got, hint) })
 	if want := "build/app.ap\u212a|\u212a:/b.jar"; strings.Join(got, "|") != want {
 		t.Fatalf("got %q, want %q", strings.Join(got, "|"), want)
 	}

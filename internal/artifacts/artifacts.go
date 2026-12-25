@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 const (
@@ -492,11 +492,33 @@ var (
 	}
 	hintExtensionGroup = `(?:` + strings.ReplaceAll(strings.Join(hintExtensions, `|`), `.`, `\.`) + `)`
 
-	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?` + hintExtensionGroup + `(?:[\\/][^\s"'<>:,;]+)*`)
-	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+` + hintExtensionGroup + `(?:[\\/][^"']*)?)["']`)
-	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?` + hintExtensionGroup + `(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
-	artifactExtensionPattern    = regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`)
+	rootedArtifactHintPattern = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?` + hintExtensionGroup + `(?:[\\/][^\s"'<>:,;]+)*`)
+	})
+	quotedArtifactHintPattern = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)["']([^"']+` + hintExtensionGroup + `(?:[\\/][^"']*)?)["']`)
+	})
+	relativeArtifactHintPattern = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?` + hintExtensionGroup + `(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
+	})
+	artifactExtensionPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`) })
+
+	hintExtensionsByFirstLetter = buildHintExtensionIndex(hintExtensions)
 )
+
+func buildHintExtensionIndex(extensions []string) [26][]string {
+	var index [26][]string
+	for _, ext := range extensions {
+		if len(ext) < 2 {
+			continue
+		}
+		first := ext[1] | 0x20
+		if first >= 'a' && first <= 'z' {
+			index[first-'a'] = append(index[first-'a'], ext)
+		}
+	}
+	return index
+}
 
 var artifactRoots = []artifactRoot{
 	{parts: []string{"outputs", "apk"}},
@@ -714,17 +736,18 @@ var (
 )
 
 func findersFor(text string) hintFinders {
-	for i := 0; i < len(text); i++ {
-		if text[i] >= utf8.RuneSelf {
-			return regexpHintFinders
-		}
+	// Under Go RE2 (?i), only U+212A (Kelvin sign, folds to K/k) and
+	// U+017F (Latin small letter long s, folds to S/s) fold to ASCII letters.
+	// All other non-ASCII UTF-8 (and raw bytes) match identically via asciiHintFinders.
+	if strings.Contains(text, "\u212a") || strings.Contains(text, "\u017f") {
+		return regexpHintFinders
 	}
 	return asciiHintFinders
 }
 
-func regexpHintFinder(pattern *regexp.Regexp) hintFinder {
+func regexpHintFinder(pattern func() *regexp.Regexp) hintFinder {
 	return func(text string, offset int) (int, int, bool) {
-		match := pattern.FindStringIndex(text[offset:])
+		match := pattern().FindStringIndex(text[offset:])
 		if match == nil {
 			return 0, 0, false
 		}
@@ -758,7 +781,7 @@ func findRootedHint(text string, offset int) (int, int, bool) {
 // file:// scheme before it, or -1.
 func hintRootEnd(text string, start int) int {
 	const scheme = "file://"
-	if len(text)-start > len(scheme) && strings.EqualFold(text[start:start+len(scheme)], scheme) {
+	if len(text)-start > len(scheme) && equalFoldASCII(text[start:start+len(scheme)], scheme) {
 		start += len(scheme)
 	}
 	rest := text[start:]
@@ -836,12 +859,16 @@ func findHintExtension(text string, offset int) (int, int, bool) {
 // hintExtensionEnd returns the end of the extension that starts at text[dot],
 // or -1. With wordEnd set, a word character must not follow the extension.
 func hintExtensionEnd(text string, dot int, wordEnd bool) int {
-	if text[dot] != '.' {
+	if text[dot] != '.' || dot+3 >= len(text) {
 		return -1
 	}
-	for _, extension := range hintExtensions {
+	first := (text[dot+1] | 0x20) - 'a'
+	if first >= 26 {
+		return -1
+	}
+	for _, extension := range hintExtensionsByFirstLetter[first] {
 		end := dot + len(extension)
-		if end > len(text) || text[dot+1]|0x20 != extension[1] || !strings.EqualFold(text[dot:end], extension) {
+		if end > len(text) || !equalFoldASCII(text[dot+1:end], extension[1:]) {
 			continue
 		}
 		if wordEnd && end < len(text) && isWordByte(text[end]) {
@@ -850,6 +877,20 @@ func hintExtensionEnd(text string, dot int, wordEnd bool) int {
 		return end
 	}
 	return -1
+}
+
+func equalFoldASCII(s, lower string) bool {
+	for i := 0; i < len(lower); i++ {
+		c := s[i]
+		if c == lower[i] {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' && c+('a'-'A') == lower[i] {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func isASCIILetter(b byte) bool {
@@ -906,10 +947,11 @@ func ScanHints(text string, maxCount, maxBytes int, visit func(string)) HintScan
 		return HintScanMetadata{} // Every hint has an extension.
 	}
 	finders := findersFor(text)
+	hasQuote := strings.IndexByte(text, '"') >= 0 || strings.IndexByte(text, '\'') >= 0
 	matchers := [...]hintMatcher{
 		{find: finders.rooted},
 		{find: finders.relative},
-		{find: finders.quoted},
+		{find: finders.quoted, done: !hasQuote},
 	}
 	for i := range matchers {
 		matchers[i].advance(text)
