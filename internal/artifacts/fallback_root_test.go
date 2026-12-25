@@ -221,6 +221,16 @@ func TestRemappedAssemblySkipsNonDirectoryBuildLinks(t *testing.T) {
 			t.Skip(err)
 		}
 	}
+	real := filepath.Join(project, "other", "real")
+	if err := os.MkdirAll(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(project, "other", "build")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("missing", filepath.Join(real, "outputs")); err != nil {
+		t.Skip(err)
+	}
 	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
 	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "app/build/libs/app.jar" {
 		t.Fatalf("unrelated link hid the only output: %+v", got)
