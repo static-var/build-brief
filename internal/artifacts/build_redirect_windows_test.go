@@ -36,8 +36,17 @@ func TestLocalAliasVolume(t *testing.T) {
 	}
 }
 
+func localAliasTempDir(t *testing.T) string {
+	t.Helper()
+	volume := filepath.VolumeName(os.TempDir()) + `\`
+	if localAliasVolume(volume, driveDevice) == "" {
+		t.Skip("requires a temporary directory on a directly mapped local disk")
+	}
+	return t.TempDir()
+}
+
 func TestAliasWalkOpensLocalDrive(t *testing.T) {
-	project := t.TempDir()
+	project := localAliasTempDir(t)
 	c := newArtifactCollector(project)
 	root, err := os.OpenRoot(project)
 	if err != nil {
