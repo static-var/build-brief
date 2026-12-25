@@ -546,6 +546,11 @@ func (c *artifactCollector) pinHints() {
 		c.hintRoot, err = os.OpenRoot(project)
 		if err == nil {
 			c.hintAlias = resolvedRootName(c.hintRoot, project)
+			if c.hintAlias != "" {
+				if err := c.hintParents.checkoutParents(c.hintAlias, c.hintRoot); err != nil {
+					c.hintParents.close()
+				}
+			}
 			if c.hintAlias != "" && c.hintAlias != project {
 				if entry, e := os.Lstat(project); e == nil && isBuildRedirect(entry) && matchesRoot(c.hintRoot, project) {
 					c.hintEntry = entry
@@ -559,6 +564,7 @@ func (c *artifactCollector) pinHints() {
 }
 
 func (c *artifactCollector) closeHints() {
+	c.hintParents.close()
 	if c.hintRoot != nil {
 		_ = c.hintRoot.Close()
 	}

@@ -106,6 +106,7 @@ type artifactCollector struct {
 	hintRoot     *os.Root
 	hintAlias    string
 	hintEntry    fs.FileInfo
+	hintParents  buildParents
 	rootChanged  bool
 	artifacts    []Artifact
 	projectDir   string
@@ -522,6 +523,7 @@ func FindGeneratedOrAvailable(projectDir string, startedAt time.Time, snapshot S
 
 func (c *artifactCollector) useCheckout(from *artifactCollector) {
 	c.hintRoot, c.hintAlias, c.hintEntry = from.hintRoot, from.hintAlias, from.hintEntry
+	c.hintParents = from.hintParents
 }
 
 func (c *artifactCollector) fallbackCollector(prefixes []string) *artifactCollector {

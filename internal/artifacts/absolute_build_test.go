@@ -246,11 +246,25 @@ func TestCheckoutLinkSpellings(t *testing.T) {
 	if _, err := os.Lstat(variant); os.IsNotExist(err) {
 		writeFile(t, filepath.Join(variant, "out/app.jar"), "distinct")
 		check(variant+"/out", variant+"/out")
+		if err := os.Remove(alias); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(project, alias); err != nil {
+			t.Fatal(err)
+		}
+		check(variant+"/out", variant+"/out")
 		upper := filepath.Join(base, "source/PROJECT")
 		if err := os.Symlink("project", upper); err != nil {
 			t.Fatal(err)
 		}
 		check(upper+"/out", project+"/out")
+		if err := os.Remove(upper); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(project+"/./", upper); err != nil {
+			t.Fatal(err)
+		}
+		check(upper+"/../cache", filepath.Join(base, "source/cache"))
 	} else {
 		check(variant+"/../cache", filepath.Join(base, "source/cache"))
 	}
@@ -267,5 +281,71 @@ func TestCheckoutLinkSpellings(t *testing.T) {
 			dir.Close()
 		}
 		t.Errorf("used unverified physical parent: %v", err)
+	}
+}
+
+func TestCheckoutCannotMoveIntoReplacementParent(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("requires Unix parent steps")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(base, "parent")
+	project := filepath.Join(parent, "checkout")
+	writeFile(t, filepath.Join(project, "original.jar"), "original")
+	writeFile(t, filepath.Join(parent, "shared/app.jar"), "original")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if err := os.Rename(parent, parent+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(parent, "shared/app.jar"), "replacement")
+	if err := os.Rename(filepath.Join(parent+"-old", "checkout"), project); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := c.openAbsoluteBuild(project + "/../shared")
+	if dir != nil {
+		dir.Close()
+	}
+	if !os.IsPermission(err) {
+		t.Errorf("accepted the replacement parent: %v", err)
+	}
+}
+
+func TestDistinctVariantRequiresCurrentCheckout(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "checkout")
+	other := filepath.Join(base, "CHECKOUT")
+	for _, name := range []string{"original", "replacement", "CHECKOUT"} {
+		writeFile(t, filepath.Join(base, name, "out/app.jar"), name)
+	}
+	hop := filepath.Join(base, "hop")
+	if err := os.Symlink("original", hop); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("hop", project); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if err := os.Remove(hop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("replacement", hop); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := c.openAbsoluteBuild(filepath.Join(other, "out"))
+	if dir != nil {
+		dir.Close()
+	}
+	if !os.IsPermission(err) {
+		t.Errorf("accepted a distinct directory after redirect changed: %v", err)
 	}
 }
