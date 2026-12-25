@@ -37,18 +37,18 @@ func antigravityResponse(stdin io.Reader) map[string]any {
 	if err != nil || !filepath.IsAbs(binary) {
 		return map[string]any{}
 	}
-	if runtime.GOOS == "windows" {
-		// run_command does not identify the shell. A PowerShell call operator
-		// would start a background job or separate commands in other shells.
-		if _, changed := rewrite.PowerShellCommandWithExecutable(command, binary); changed {
-			return map[string]any{
-				"decision": "deny",
-				"reason":   "Run this Gradle command with build-brief. In PowerShell, prefix it with " + rewrite.PowerShellExecutable(binary),
-			}
-		}
-	} else if rewritten, changed := rewrite.ShellCommandWithExecutable(command, binary); changed {
-		// Only replace CommandLine. Antigravity checks permissions on the new command.
-		return map[string]any{"overwrite": map[string]string{"CommandLine": rewritten}}
+	rewritten, changed := rewrite.GradleInvocations(command, binary)
+	if !changed {
+		return map[string]any{}
 	}
-	return map[string]any{}
+	if runtime.GOOS == "windows" {
+		// run_command does not identify the shell. The PowerShell call operator
+		// has different meanings in other shells.
+		return map[string]any{
+			"decision": "deny",
+			"reason":   "Run this Gradle command with build-brief. In PowerShell, prefix it with " + rewrite.PowerShellExecutable(binary),
+		}
+	}
+	// Only replace CommandLine. Antigravity checks permissions on the new command.
+	return map[string]any{"overwrite": map[string]string{"CommandLine": rewritten}}
 }

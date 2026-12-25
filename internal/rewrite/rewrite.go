@@ -42,6 +42,15 @@ func ShellCommandWithExecutable(command, executable string) (string, bool) {
 	return shellCommand(command, quoted, "command -v "+quoted, '\\')
 }
 
+// GradleInvocations rewrites Gradle launches for the host, leaving executable
+// lookups untouched so a conditional command still tests for Gradle itself.
+func GradleInvocations(command, executable string) (string, bool) {
+	if runtime.GOOS == "windows" {
+		return shellCommand(command, PowerShellExecutable(executable), "", '`')
+	}
+	return shellCommand(command, ShellExecutable(executable), "", '\\')
+}
+
 // ShellExecutable quotes an executable path for Bash.
 func ShellExecutable(executable string) string {
 	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(executable)
@@ -153,7 +162,7 @@ func rewriteSegment(segment, executable, lookup string, escape byte) (string, bo
 		}
 	}
 
-	isCheck := checkPattern.MatchString(remainder)
+	isCheck := lookup != "" && checkPattern.MatchString(remainder)
 	matches := commandPattern.FindStringSubmatch(remainder)
 	if !isCheck && matches == nil {
 		return unchanged, false

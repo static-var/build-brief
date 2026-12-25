@@ -18,7 +18,7 @@ func TestAntigravityRewritesOnlyCommandLine(t *testing.T) {
 	}
 	command := "gradle test -Pnote='one && two'"
 	if runtime.GOOS != "windows" {
-		command += " && echo done; ./gradlew check"
+		command = "command -v gradle && " + command + " && echo done; ./gradlew check"
 	}
 	payload := mustJSON(map[string]any{
 		"hookEventName": "PreToolUse",
@@ -39,7 +39,7 @@ func TestAntigravityRewritesOnlyCommandLine(t *testing.T) {
 			continue
 		}
 		prefix := rewrite.ShellExecutable(binary)
-		want := prefix + " gradle test -Pnote='one && two' && echo done ; " + prefix + " ./gradlew check"
+		want := "command -v gradle && " + prefix + " gradle test -Pnote='one && two' && echo done ; " + prefix + " ./gradlew check"
 		var response map[string]map[string]string
 		if err := json.Unmarshal([]byte(stdout), &response); err != nil || len(response) != 1 ||
 			len(response["overwrite"]) != 1 || response["overwrite"]["CommandLine"] != want {
@@ -51,6 +51,9 @@ func TestAntigravityRewritesOnlyCommandLine(t *testing.T) {
 func TestAntigravityLeavesOtherCallsUnchanged(t *testing.T) {
 	for _, payload := range []string{
 		"not JSON",
+		`{"toolCall":{"name":"run_command","args":{"CommandLine":"which gradle"}}}`,
+		`{"toolCall":{"name":"run_command","args":{"CommandLine":"command -v gradle"}}}`,
+		`{"toolCall":{"name":"run_command","args":{"CommandLine":"Get-Command gradle"}}}`,
 		`{"hookEventName":"PostToolUse","toolCall":{"name":"run_command","args":{"CommandLine":"gradle test"}}}`,
 		`{"toolCall":{"name":"read_file","args":{"CommandLine":"gradle test"}}}`,
 		`{"toolCall":{"name":"run_command","args":{"commandLine":"gradle test"}}}`,
