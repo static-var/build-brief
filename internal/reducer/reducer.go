@@ -568,22 +568,39 @@ func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) e
 	var line []byte
 	lineBytes := int64(0)
 	truncated := false
+	pendingCR := false
+	appendBytes := func(data []byte) {
+		if len(data) == 0 || truncated {
+			return
+		}
+		if line == nil {
+			line = make([]byte, 0, initialLineCapacity)
+		}
+		remaining := maxReducerLineBytes - len(line)
+		if len(data) > remaining {
+			line = append(line, data[:remaining]...)
+			truncated = true
+		} else {
+			line = append(line, data...)
+		}
+	}
 	for {
 		fragment, err := reader.ReadSlice('\n')
 		if len(fragment) > 0 {
 			content := fragment
 			terminatorBytes := 0
+			hasLF := false
 			if err != bufio.ErrBufferFull && content[len(content)-1] == '\n' {
 				// The bound applies to line content, excluding LF or CRLF terminators.
 				content = content[:len(content)-1]
 				terminatorBytes++
-				if len(content) > 0 && content[len(content)-1] == '\r' {
-					content = content[:len(content)-1]
-					terminatorBytes++
-				}
+				hasLF = true
 			}
-			if lineBytes == 0 && err != bufio.ErrBufferFull {
+			if lineBytes == 0 && !pendingCR && err != bufio.ErrBufferFull {
 				// Fast path: full line already sits in bufio.Reader's buffer.
+				if hasLF && len(content) > 0 && content[len(content)-1] == '\r' {
+					content = content[:len(content)-1]
+				}
 				if len(content) > maxReducerLineBytes {
 					if visitErr := visit(content[:maxReducerLineBytes], true, int64(len(content)-maxReducerLineBytes)); visitErr != nil {
 						return visitErr
@@ -593,18 +610,24 @@ func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) e
 				}
 			} else {
 				lineBytes += int64(len(fragment))
-				if !truncated {
-					if line == nil {
-						line = make([]byte, 0, initialLineCapacity)
-					}
-					remaining := maxReducerLineBytes - len(line)
-					if len(content) > remaining {
-						line = append(line, content[:remaining]...)
-						truncated = true
+				if pendingCR {
+					pendingCR = false
+					if hasLF && len(content) == 0 {
+						terminatorBytes++
 					} else {
-						line = append(line, content...)
+						appendBytes([]byte{'\r'})
 					}
 				}
+				if hasLF {
+					if len(content) > 0 && content[len(content)-1] == '\r' {
+						content = content[:len(content)-1]
+						terminatorBytes++
+					}
+				} else if err == bufio.ErrBufferFull && len(content) > 0 && content[len(content)-1] == '\r' {
+					content = content[:len(content)-1]
+					pendingCR = true
+				}
+				appendBytes(content)
 				if err != bufio.ErrBufferFull {
 					contentBytes := lineBytes - int64(terminatorBytes)
 					if visitErr := visit(line, truncated, contentBytes-int64(len(line))); visitErr != nil {
@@ -621,7 +644,11 @@ func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) e
 		case nil, bufio.ErrBufferFull:
 			continue
 		case io.EOF:
-			if len(line) > 0 {
+			if pendingCR {
+				pendingCR = false
+				appendBytes([]byte{'\r'})
+			}
+			if lineBytes > 0 {
 				if visitErr := visit(line, truncated, lineBytes-int64(len(line))); visitErr != nil {
 					return visitErr
 				}

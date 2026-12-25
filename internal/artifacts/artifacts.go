@@ -429,18 +429,15 @@ var artifactRoots = []artifactRoot{
 }
 
 // MayContainHint checks a lowercased log line before scanning the original text.
-var hintExtensionsByFirstLetter = buildHintExtensionIndex(hintExtensions)
+var hintExtensionsByFirstByte = buildHintExtensionIndex(hintExtensions)
 
-func buildHintExtensionIndex(extensions []string) [26][]string {
-	var index [26][]string
+func buildHintExtensionIndex(extensions []string) [256][]string {
+	var index [256][]string
 	for _, ext := range extensions {
 		if len(ext) < 2 {
 			continue
 		}
-		first := ext[1] | 0x20
-		if first >= 'a' && first <= 'z' {
-			index[first-'a'] = append(index[first-'a'], ext)
-		}
+		index[ext[1]] = append(index[ext[1]], ext)
 	}
 	return index
 }
@@ -448,16 +445,13 @@ func buildHintExtensionIndex(extensions []string) [26][]string {
 func MayContainHint(lower string) bool {
 	for {
 		dot := strings.IndexByte(lower, '.')
-		if dot < 0 || dot+3 >= len(lower) {
+		if dot < 0 || dot+1 >= len(lower) {
 			return false
 		}
 		rest := lower[dot:]
-		first := rest[1] - 'a'
-		if first < 26 {
-			for _, extension := range hintExtensionsByFirstLetter[first] {
-				if strings.HasPrefix(rest, extension) {
-					return true
-				}
+		for _, extension := range hintExtensionsByFirstByte[rest[1]] {
+			if strings.HasPrefix(rest, extension) {
+				return true
 			}
 		}
 		lower = rest[1:]

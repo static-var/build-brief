@@ -60,6 +60,45 @@ func TestReadLogLinesZeroCopyHandlesCRLFAndTruncation(t *testing.T) {
 	}
 }
 
+func TestReadLogLinesSplitCRLFAcrossFragments(t *testing.T) {
+	// With a 64-byte bufio.Reader, maxReducerLineBytes+63 content bytes plus
+	// "\r\n" splits '\r' at the end of a full 64-byte fragment and '\n' alone
+	// in the next fragment. Both terminator bytes must be excluded.
+	splitTruncated := strings.Repeat("a", maxReducerLineBytes+63) + "\r\n"
+	// A '\r' at a 64-byte boundary followed by 'x' must stay in content.
+	splitContentCR := strings.Repeat("b", 63) + "\rx\n"
+	// A trailing '\r' at EOF after a 64-byte boundary must stay in content.
+	splitEOFCR := strings.Repeat("c", 63) + "\r"
+
+	input := splitTruncated + splitContentCR + splitEOFCR
+	reader := bufio.NewReaderSize(strings.NewReader(input), 64)
+	type seen struct {
+		text      string
+		truncated bool
+		dropped   int64
+	}
+	var got []seen
+	err := readLogLines(reader, func(raw []byte, truncated bool, dropped int64) error {
+		got = append(got, seen{text: string(raw), truncated: truncated, dropped: dropped})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 lines, got %d", len(got))
+	}
+	if !got[0].truncated || len(got[0].text) != maxReducerLineBytes || got[0].dropped != 63 {
+		t.Fatalf("split CRLF dropped mismatch: truncated=%v len=%d dropped=%d (want 63)", got[0].truncated, len(got[0].text), got[0].dropped)
+	}
+	if got[1].truncated || got[1].text != strings.Repeat("b", 63)+"\rx" {
+		t.Fatalf("split content CR mismatch: truncated=%v text=%q", got[1].truncated, got[1].text)
+	}
+	if got[2].truncated || got[2].text != strings.Repeat("c", 63)+"\r" {
+		t.Fatalf("split EOF CR mismatch: truncated=%v text=%q", got[2].truncated, got[2].text)
+	}
+}
+
 func TestReduceClonesRetainedFieldsAcrossBufferReuse(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "build.log")
