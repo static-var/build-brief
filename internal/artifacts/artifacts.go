@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -241,7 +242,7 @@ func (c *artifactCollector) isHintCoveredExact(path string) bool {
 	return c.coveredHints[path]
 }
 
-func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) bool {
+func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) bool {
 	if c.coveredHints[path] {
 		return false
 	}
@@ -263,6 +264,13 @@ func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) boo
 		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && os.SameFile(claimed.info, info) {
 			return false
 		}
+	}
+	return true
+}
+
+func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) bool {
+	if !c.canClaimResolvedHint(path, info) {
+		return false
 	}
 	c.claimedHints = append(c.claimedHints, claimedHint{path: path, info: info})
 	return true
@@ -1166,7 +1174,7 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 		return
 	}
 	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
-	if !collector.matchesScope(Artifact{Path: artifactPath}) {
+	if !collector.matchesScope(Artifact{Path: artifactPath}) || !collector.canClaimResolvedHint(resolvedPath, entry) {
 		return
 	}
 	dirEntry := fs.FileInfoToDirEntry(entry)
@@ -1180,7 +1188,8 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	if !ok {
 		return
 	}
-	if shouldReportHintState(artifact.Path, state, threshold, snapshot) && collector.claimResolvedHint(resolvedPath, entry) {
+	if shouldReportHintState(artifact.Path, state, threshold, snapshot) {
+		collector.claimedHints = append(collector.claimedHints, claimedHint{path: resolvedPath, info: entry})
 		collector.add(artifact)
 	}
 }
@@ -1526,6 +1535,28 @@ func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
 		return "", false
 	}
 
+	// A scoped case alias can bypass walk coverage. Keep the walk's outer
+	// bundle boundary and the alias spelling when looking up a standard output.
+	if strings.EqualFold(filepath.Ext(relativePath), ".xcframework") {
+		parts := strings.Split(relativePath, string(filepath.Separator))
+		for i, part := range parts {
+			if !strings.EqualFold(part, "build") {
+				continue
+			}
+			for _, root := range artifactRoots {
+				start := i + 1 + len(root.parts)
+				if start >= len(parts) || !slices.EqualFunc(parts[i+1:start], root.parts, strings.EqualFold) {
+					continue
+				}
+				for j := start; j < len(parts)-1; j++ {
+					if _, bundle := artifactKind(parts[j], true); bundle {
+						return filepath.Join(absoluteProjectDir, filepath.Join(parts[:j+1]...)), true
+					}
+				}
+				return absolutePath, true
+			}
+		}
+	}
 	return absolutePath, true
 }
 

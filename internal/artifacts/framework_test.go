@@ -409,3 +409,36 @@ func TestRejectedAliasesDoNotClaimHints(t *testing.T) {
 		t.Errorf("rejected alias suppressed a size change: %+v", c.artifacts)
 	}
 }
+
+func TestRepeatedGeneratedBundleHintsReportOneReadError(t *testing.T) {
+	project := t.TempDir()
+	const bundle = "app/build/custom/Kit.xcframework"
+	hidden := filepath.Join(project, bundle, "hidden")
+	writeFile(t, filepath.Join(hidden, "Info.plist"), "hidden")
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0755) })
+	if _, err := os.ReadDir(hidden); err == nil {
+		t.Skip("process can still read the directory")
+	}
+	hints := []string{bundle, filepath.Join(project, bundle)}
+	got := FindGeneratedWithMetadata(project, time.Time{}, Snapshot{}, hints)
+	if !containsArtifact(got.Artifacts, "XCFRAMEWORK", bundle) || got.Metadata.Discovered != 1 || got.Metadata.ErrorCount != 1 {
+		t.Fatalf("expected one bundle and one read error: %+v", got)
+	}
+}
+
+func TestScopedBundleAliasStopsAtOuterFramework(t *testing.T) {
+	project := t.TempDir()
+	const outer = "app/build/XCFrameworks/Wrapper.framework"
+	const nested = outer + "/Kit.xcframework"
+	writeFile(t, filepath.Join(project, "APP/build/XCFrameworks/Wrapper.framework/Kit.xcframework/Info.plist"), "kit")
+	if _, err := os.Stat(filepath.Join(project, nested)); err != nil {
+		t.Skip("requires case-insensitive lookup")
+	}
+	got := FindAvailableScopedWithMetadata(project, []string{nested}, []string{"app"})
+	if got.Metadata.Discovered != 1 || !containsArtifact(got.Artifacts, "FRAMEWORK", outer) {
+		t.Fatalf("expected only the in-scope outer bundle: %+v", got)
+	}
+}
