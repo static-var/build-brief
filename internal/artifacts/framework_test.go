@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -455,52 +456,53 @@ func TestPartialBundleErrorsUnderExcludedDirectory(t *testing.T) {
 }
 
 func TestPartialDirectoryReadRetainsReturnedFiles(t *testing.T) {
-	root := t.TempDir()
-	for i := range maxBundleEvidenceMembers {
-		writeFile(t, filepath.Join(root, fmt.Sprintf("file-%03d", i)), "old")
+	// Change visibility independently of file and directory timestamps.
+	const root = "bundle"
+	const dir = root + "/partial"
+	const seen, hidden = dir + "/seen", dir + "/hidden"
+	files := fstest.MapFS{
+		seen:   {Data: []byte("old")},
+		hidden: {Data: []byte("unreadable at capture")},
 	}
-	dir := filepath.Join(root, "partial")
-	seen := filepath.Join(dir, "seen")
-	hidden := filepath.Join(dir, "hidden")
-	writeFile(t, seen, "old")
-	writeFile(t, hidden, "unreadable at capture")
-	hideSeen := false
-	partial := func(root string, visit fs.WalkDirFunc) error {
-		return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if path == hidden || (hideSeen && path == seen) {
+	for i := range maxBundleEvidenceMembers {
+		files[fmt.Sprintf("%s/file-%03d", root, i)] = &fstest.MapFile{Data: []byte("old")}
+	}
+	walk := func(partial, hideSeen bool) func(string, fs.WalkDirFunc) error {
+		return func(root string, visit fs.WalkDirFunc) error {
+			return fs.WalkDir(files, root, func(path string, entry fs.DirEntry, err error) error {
+				if partial && (path == hidden || (hideSeen && path == seen)) {
+					return nil
+				}
+				if err := visit(filepath.FromSlash(path), entry, err); err != nil {
+					return err
+				}
+				if partial && path == dir {
+					return visit(filepath.FromSlash(path), entry, fs.ErrPermission)
+				}
 				return nil
-			}
-			if err := visit(path, entry, err); err != nil {
-				return err
-			}
-			if path == dir {
-				return visit(path, entry, fs.ErrPermission)
-			}
-			return nil
-		})
+			})
+		}
 	}
 	start := time.Now()
-	before := directorySnapshot(root, start, true, nil, nil, partial)
+	before := directorySnapshot(root, start, true, nil, nil, walk(true, false))
 	if !before.partial || before.bundle == nil {
 		t.Fatal("expected partial snapshot")
 	}
 	check := func(want bool) {
 		t.Helper()
-		for name, walk := range map[string]func(string, fs.WalkDirFunc) error{"partial": partial, "recovered": filepath.WalkDir} {
-			after := directorySnapshot(root, start, false, before.bundle, nil, walk)
+		for _, partial := range []bool{true, false} {
+			after := directorySnapshot(root, start, false, before.bundle, nil, walk(partial, false))
 			if snapshotChanged(before, after, start) != want {
-				t.Errorf("%s scan: expected changed=%t", name, want)
+				t.Errorf("partial=%t: expected changed=%t", partial, want)
 			}
 		}
 	}
 	check(false)
-	hideSeen = true
-	less := directorySnapshot(root, start, false, before.bundle, nil, partial)
+	less := directorySnapshot(root, start, false, before.bundle, nil, walk(true, true))
 	if snapshotChanged(before, less, start) {
 		t.Fatal("losing access to a returned file was reported as a deletion")
 	}
-	hideSeen = false
-	writeFile(t, seen, "rewritten")
+	files[seen].Data = []byte("rewritten")
 	check(true)
 }
 
