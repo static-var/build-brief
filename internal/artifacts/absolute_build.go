@@ -237,9 +237,10 @@ func (dirs *buildParents) leaveCheckout(c *artifactCollector) error {
 	}
 	dirs.pop()
 	// Keep the walker's handles when it followed the physical path.
-	if len(*dirs) > 0 && slices.EqualFunc((*dirs)[1:], saved[1:], func(a, b buildParent) bool {
-		return fsutil.SameFile(a.info, b.info)
-	}) {
+	if len(*dirs) == len(saved) && sameDirectory((*dirs)[0].root, ".", saved[0].root) &&
+		slices.EqualFunc((*dirs)[1:], saved[1:], func(a, b buildParent) bool {
+			return fsutil.SameFile(a.info, b.info)
+		}) {
 		return nil
 	}
 	// An alias can have entirely different ancestors.
