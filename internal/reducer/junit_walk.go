@@ -139,8 +139,33 @@ func (c *checkoutRoot) checkName() error {
 	return nil
 }
 
-// Ignore extra separators at the checkout boundary. Leave links and ".."
-// in order so the filesystem resolves them under the pinned checkout.
+// Return the original target prefix so the identity check uses the same
+// spelling as the link. Never collapse parent steps across symlinks.
+func junitCheckoutPrefix(dir, target string) string {
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		prefix := strings.TrimRight(dir, `\`) + `\`
+		if len(target) < len(prefix) || !strings.EqualFold(target[:len(prefix)], prefix) {
+			return ""
+		}
+		return target[:len(prefix)]
+	}
+	rest := strings.TrimLeft(target, "/")
+	for part := range strings.SplitSeq(dir, "/") {
+		if part == "" {
+			continue
+		}
+		name, next, ok := strings.Cut(rest, "/")
+		if !ok || name != part {
+			return ""
+		}
+		rest = strings.TrimLeft(next, "/")
+	}
+	return target[:len(target)-len(rest)]
+}
+
 func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, error) {
 	target = filepath.FromSlash(target)
 	if !filepath.IsAbs(target) {
@@ -155,51 +180,45 @@ func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	sep := string(filepath.Separator)
-	trimEnd := func(dir string) string { return strings.TrimRight(dir, sep) }
-	match := func(dir string) (string, bool) {
-		prefix := trimEnd(dir) + sep
-		if len(target) < len(prefix) || !samePathPrefix(target[:len(prefix)], prefix) {
-			return "", false
+	// A nested alias consumes more of the target even if the parent
+	// spelling contains more separators.
+	var best string
+	match := func(dir string) {
+		prefix := junitCheckoutPrefix(dir, target)
+		if len(prefix) <= len(best) {
+			return
 		}
-		current, err := junitCheckoutInfo(target[:len(prefix)])
-		return strings.TrimLeft(target[len(prefix):], sep), err == nil && os.SameFile(pinned, current)
-	}
-	// A nested checkout alias must be removed in full before opening the
-	// suffix under the pinned root.
-	names := append([]string{project.Dir}, project.Aliases...)
-	names = append(names, c.aliases...)
-	slices.SortFunc(names, func(a, b string) int { return len(trimEnd(b)) - len(trimEnd(a)) })
-	for _, dir := range names {
-		if dir == "" {
-			continue
-		}
-		if rel, ok := match(dir); ok {
-			return rel, nil
+		current, err := junitCheckoutInfo(prefix)
+		if err == nil && os.SameFile(pinned, current) {
+			best = prefix
 		}
 	}
-	real, err := filepath.EvalSymlinks(c.project.Name())
-	if err != nil {
-		return "", err
+	match(project.Dir)
+	for _, dir := range project.Aliases {
+		match(dir)
 	}
-	real, err = filepath.Abs(real)
-	if err != nil {
-		return "", err
+	for _, dir := range c.aliases {
+		match(dir)
 	}
-	if rel, ok := match(real); ok {
-		return rel, nil
-	}
-	// macOS paths such as /var and /tmp can resolve under /private.
-	if runtime.GOOS == "darwin" && strings.HasPrefix(real, "/private/") {
-		if rel, ok := match(strings.TrimPrefix(real, "/private")); ok {
-			return rel, nil
+	if best == "" {
+		real, err := filepath.EvalSymlinks(c.project.Name())
+		if err != nil {
+			return "", err
+		}
+		real, err = filepath.Abs(real)
+		if err != nil {
+			return "", err
+		}
+		match(real)
+		// macOS paths such as /var and /tmp can resolve under /private.
+		if runtime.GOOS == "darwin" && strings.HasPrefix(real, "/private/") {
+			match(strings.TrimPrefix(real, "/private"))
 		}
 	}
-	return "", fs.ErrPermission
-}
-
-func samePathPrefix(a, b string) bool {
-	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+	if best == "" {
+		return "", fs.ErrPermission
+	}
+	return strings.TrimLeft(target[len(best):], string(filepath.Separator)), nil
 }
 
 // Only remove leading steps from a parent we reached without symlinks.
