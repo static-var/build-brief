@@ -549,13 +549,20 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 
 func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	hint, err := c.lookupHint(resolvedPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		_, bundle := artifactKind(filepath.Base(resolvedPath), true)
-		if bundle && c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, resolvedPath)}) {
-			c.addError(resolvedPath, err)
-		}
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || c.failedHints[resolvedPath] {
+		return hint
 	}
-	return hint
+	_, bundle := artifactKind(filepath.Base(resolvedPath), true)
+	if !bundle || !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, resolvedPath)}) {
+		return nil
+	}
+	// Suppress duplicate diagnostics without claiming an unverified artifact.
+	if c.failedHints == nil {
+		c.failedHints = make(map[string]bool)
+	}
+	c.failedHints[resolvedPath] = true
+	c.addError(resolvedPath, err)
+	return nil
 }
 
 func (c *artifactCollector) lookupHint(resolvedPath string) (*directHint, error) {
@@ -600,7 +607,15 @@ func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) (*dire
 		}
 		info, err = fsutil.StatConfinedFile(root, rel)
 	}
-	if err != nil || info == nil || info.Mode()&fs.ModeSymlink != 0 {
+	if err != nil {
+		// A rejected link is not a filesystem failure.
+		var errno syscall.Errno
+		if errors.As(err, &errno) && !errors.Is(err, syscall.ELOOP) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if info == nil || info.Mode()&fs.ModeSymlink != 0 {
 		return nil, nil
 	}
 	if info.IsDir() {

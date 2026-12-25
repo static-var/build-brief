@@ -18,8 +18,11 @@ func TestHintFollowsOnlyLocalModuleAliases(t *testing.T) {
 			t.Skip(err)
 		}
 	}
-	result := FindAvailableWithMetadata(project, []string{"second/out.jar", "escaped/out.jar", "loop/out.jar"})
-	if len(result.Artifacts) != 1 || !containsArtifact(result.Artifacts, "JAR", "second/out.jar") {
+	result := FindAvailableWithMetadata(project, []string{
+		"second/out.jar", "escaped/out.jar", "loop/out.jar",
+		"bad/Kit.framework", "loop/Kit.framework", "lib/out.jar/Kit.framework",
+	})
+	if result.Metadata.ErrorCount != 0 || len(result.Artifacts) != 1 || !containsArtifact(result.Artifacts, "JAR", "second/out.jar") {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 }
