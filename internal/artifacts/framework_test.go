@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,12 +68,28 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	if _, err := os.ReadDir(hidden); err == nil {
 		t.Skip("process can still read the directory")
 	}
+	const kit = "app/build/XCFrameworks/Kit.xcframework"
+	for i := range maxArtifactsReported + 1 {
+		writeFile(t, filepath.Join(project, "app/build/XCFrameworks", fmt.Sprintf("lib-%02d.jar", i)), "jar")
+	}
+	hints := []string{kit, "app/build/XCFrameworks/lib-20.jar"}
 	before := Capture(project)
-	generated := FindGeneratedWithMetadata(project, time.Time{}, before, nil)
-	available := FindAvailableWithMetadata(project, nil)
+	started := time.Now().Add(time.Hour)
+	generated := FindGeneratedWithMetadata(project, started, before, hints)
+	available := FindAvailableWithMetadata(project, hints)
+	if got := available.Metadata.Discovered; got != maxArtifactsReported+2 {
+		t.Errorf("expected each file to be counted once, got %d", got)
+	}
 	for _, scan := range []ScanMetadata{generated.Metadata, available.Metadata} {
 		if scan.ErrorCount != 1 || len(scan.Errors) != 1 || !strings.Contains(scan.Errors[0], "hidden") || strings.Contains(scan.Errors[0], project) {
-			t.Fatalf("expected an error relative to the project, got %+v", scan)
+			t.Errorf("expected an error relative to the project, got %+v", scan)
 		}
+	}
+	if err := os.Chmod(hidden, 0755); err != nil {
+		t.Fatal(err)
+	}
+	after := FindGeneratedWithMetadata(project, started, before, hints)
+	if !after.Metadata.SnapshotTruncated || len(after.Artifacts) != 0 {
+		t.Errorf("a partial snapshot must not report an unchanged framework as new: %+v", after)
 	}
 }
