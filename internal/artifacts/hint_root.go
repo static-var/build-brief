@@ -216,8 +216,7 @@ func sameDirectory(parent *os.Root, rel string, dir *os.Root) bool {
 	if err != nil {
 		return false
 	}
-	actual, err := dir.Stat(".")
-	return err == nil && os.SameFile(info, actual)
+	return sameDirectoryInfo(dir, info)
 }
 
 // Only compare path components here. An absolute target from a hint must
@@ -253,6 +252,17 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 
 	first, rest, found := strings.Cut(rel, string(filepath.Separator))
 	if parent, ok := link.parents[first]; found && ok {
+		if parent.children != nil {
+			name, suffix, _ := strings.Cut(rest, string(filepath.Separator))
+			child, ok := parent.children[name]
+			if !ok {
+				return nil, "", fs.ErrPermission
+			}
+			if child == nil {
+				return nil, "", fs.ErrNotExist
+			}
+			return child, filepath.Clean(suffix), nil
+		}
 		if parent.err != nil {
 			return nil, "", parent.err
 		}
@@ -266,6 +276,11 @@ func (link *linkedBuildRoot) close() {
 		link.search.Close()
 	}
 	for _, p := range link.parents {
+		for _, child := range p.children {
+			if child != nil {
+				child.Close()
+			}
+		}
 		if p.pinned {
 			p.root.Close()
 		}
@@ -276,10 +291,11 @@ func (link *linkedBuildRoot) close() {
 }
 
 type outputParent struct {
-	pinned bool
-	root   *os.Root
-	rel    string
-	err    error
+	children map[string]*os.Root
+	pinned   bool
+	root     *os.Root
+	rel      string
+	err      error
 }
 
 // Bind intermediate links once, including failed resolutions. No later
@@ -290,16 +306,49 @@ func (c *artifactCollector) bindOutputParents() {
 	for _, name := range []string{"outputs", "tmp"} {
 		p := c.resolveOutputParent(name)
 		if p.err == nil && p.root != nil && p.rel != "." {
+			expected, statErr := fsutil.LstatConfined(p.root, p.rel)
 			dir, err := fsutil.OpenConfinedDirectory(p.root, p.rel)
 			switch {
-			case dir != nil:
+			case dir != nil && sameDirectoryInfo(dir, expected):
 				p = outputParent{root: dir, rel: ".", pinned: true}
-			case !os.IsPermission(err):
-				p.err = fs.ErrPermission
+			case statErr == nil && errors.Is(err, syscall.EACCES):
+				p = p.pinChildren(name, expected)
+			default:
+				if dir != nil {
+					dir.Close()
+				}
+				p = outputParent{err: fs.ErrPermission}
 			}
 		}
 		link.parents[name] = p
 	}
+}
+
+func sameDirectoryInfo(dir *os.Root, expected fs.FileInfo) bool {
+	info, err := dir.Stat(".")
+	return err == nil && expected != nil && fsutil.SameFile(info, expected)
+}
+
+// A search-only directory cannot become an os.Root. Bind its readable
+// children now and check their parent through the opened handles.
+func (p outputParent) pinChildren(name string, expected fs.FileInfo) outputParent {
+	children := make(map[string]*os.Root)
+	pin := func(child string) {
+		dir, err := fsutil.OpenSearchChild(p.root, p.rel, child, expected)
+		if err == nil {
+			children[child] = dir
+		}
+	}
+	if name == "tmp" {
+		pin("kotlin-classes")
+	} else {
+		for _, root := range artifactRoots {
+			if len(root.parts) == 2 && root.parts[0] == name {
+				pin(root.parts[1])
+			}
+		}
+	}
+	return outputParent{children: children}
 }
 
 func (c *artifactCollector) resolveOutputParent(name string) outputParent {
