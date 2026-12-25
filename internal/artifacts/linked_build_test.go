@@ -125,6 +125,8 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	build := filepath.Join(project, "build")
 	archive := filepath.Join(project, "out", "libs", "app.jar")
 	writeFile(t, archive, "old")
+	writeFile(t, filepath.Join(project, "out", "distributions", "original.zip"), "zip")
+	writeFile(t, filepath.Join(project, "out", "libs", "extra.jar"), "extra")
 	if err := os.Symlink("out", build); err != nil {
 		t.Skip(err)
 	}
@@ -146,8 +148,15 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.finishScan()
-	if len(c.artifacts) != 1 || c.artifacts[0].SizeBytes != 3 {
-		t.Fatalf("used a different checkout: %+v", c.artifacts)
+	if len(c.artifacts) != 3 || !containsArtifact(c.artifacts, "JAR", "build/libs/app.jar") ||
+		!containsArtifact(c.artifacts, "ZIP", "build/distributions/original.zip") ||
+		!containsArtifact(c.artifacts, "JAR", "build/libs/extra.jar") {
+		t.Fatalf("incomplete original checkout: %+v", c.artifacts)
+	}
+	for _, a := range c.artifacts {
+		if a.Path == "build/libs/app.jar" && a.SizeBytes != 3 {
+			t.Fatalf("used a different checkout: %+v", c.artifacts)
+		}
 	}
 }
 

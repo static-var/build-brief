@@ -19,24 +19,14 @@ func (c *artifactCollector) collectFallback(hints []string) {
 			c.addError(build, err)
 			return
 		}
-		closeLink, ok := c.bindBuildLink(build)
-		if !ok {
-			return
-		}
-		if closeLink != nil {
-			defer closeLink()
-		}
-		for _, root := range artifactRoots {
-			path := filepath.Join(append([]string{build}, root.parts...)...)
-			c.walkGeneratedRoot(path, hints, c.visitAvailable)
-		}
+		scanAvailableBuildDir(build, c.projectDir, c, hints)
 	})
 	for _, hint := range hints {
 		addAvailableHintArtifact(hint, c.projectDir, c)
 	}
 }
 
-func (c *artifactCollector) walkGeneratedRoot(path string, hints []string, visit func(string, fs.DirEntry) error) {
+func (c *artifactCollector) walkOutputRoot(path string, hints []string, visit func(string, fs.DirEntry) error) {
 	if c.hintRoot == nil {
 		walkArtifactRoot(path, c, hints, visit)
 		return

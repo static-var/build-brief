@@ -635,7 +635,7 @@ func findAvailable(projectDir string, hints []string, collector *artifactCollect
 		defer collector.closeHints()
 	}
 
-	walkBuildDirs(projectDir, func(path string, err error) {
+	collector.walkBuildDirs(func(path string, err error) {
 		if err != nil {
 			collector.addError(path, err)
 			return
@@ -1042,8 +1042,13 @@ func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactColle
 	if closeLink != nil {
 		defer closeLink()
 	}
+	outputs := collector.listOutputs(buildDir)
 	for _, root := range artifactRoots {
-		walkArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), collector, hints, collector.visitAvailable)
+		if !outputs.has(root.parts[0]) {
+			continue
+		}
+		path := filepath.Join(append([]string{buildDir}, root.parts...)...)
+		collector.walkOutputRoot(path, hints, collector.visitAvailable)
 	}
 }
 
@@ -1175,7 +1180,7 @@ func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hint
 }
 
 func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
-	collector.walkGeneratedRoot(rootDir, hints, func(path string, entry fs.DirEntry) error {
+	collector.walkOutputRoot(rootDir, hints, func(path string, entry fs.DirEntry) error {
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
