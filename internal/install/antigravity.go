@@ -152,7 +152,7 @@ func (dir *pluginDir) replace(name string, data []byte) error {
 		return err
 	}
 	tmp := ".build-brief-" + rand.Text()
-	f, err := dir.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	f, err := createPluginFile(dir.root, tmp)
 	if err != nil {
 		return err
 	}
