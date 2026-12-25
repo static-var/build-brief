@@ -139,8 +139,7 @@ func (h *directHint) openDescendant(rel string, entry fs.DirEntry) (*directHint,
 		return nil, err
 	}
 	if h.root != nil {
-		dir, err := openBundleDirectory(h.root, rel, expected)
-		return &directHint{root: dir, info: expected, openErr: err}, nil
+		return openBundleHint(h.root, rel, expected)
 	}
 	parent := h.file
 	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
