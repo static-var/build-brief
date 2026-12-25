@@ -1,4 +1,4 @@
-//go:build unix
+//go:build (darwin && !ios) || (linux && !android)
 
 package install
 
