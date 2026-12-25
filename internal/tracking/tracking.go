@@ -941,7 +941,7 @@ func writeRecords(path string, records []Record) (err error) {
 		return err
 	}
 	closed = true
-	if err := renameTrackingFile(tmpPath, path); err != nil {
+	if err := replaceTrackingFile(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false

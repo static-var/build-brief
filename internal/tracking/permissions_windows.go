@@ -3,9 +3,28 @@
 package tracking
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func replaceTrackingFile(from, to string) error {
+	// An open LoadReport handle can prevent Windows from replacing the file.
+	deadline := time.Now().Add(time.Second)
+	for delay := initialLockBackoff; ; delay = min(2*delay, lockPollInterval) {
+		err := renameTrackingFile(from, to)
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(delay)
+	}
+}
 
 func ensureTrackingDir(dir string) error {
 	info, err := os.Lstat(dir)

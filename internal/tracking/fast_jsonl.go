@@ -165,7 +165,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		return err
 	}
 	closed = true
-	if err := renameTrackingFile(tmpPath, path); err != nil {
+	if err := replaceTrackingFile(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false
