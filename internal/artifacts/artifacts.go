@@ -1349,7 +1349,7 @@ func trimDirectoryArtifactSuffix(raw string) string {
 
 // Check for a parent step out of the bundle without redirecting lookup to another path.
 func leavesBundle(suffix string) bool {
-	if !strings.Contains(suffix, "..") {
+	if len(suffix) == 0 || (suffix[0] != '/' && suffix[0] != '\\') || !strings.Contains(suffix, "..") {
 		return false
 	}
 	suffix = strings.TrimLeft(strings.TrimRight(suffix, ",;:"), `/\`)

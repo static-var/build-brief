@@ -34,6 +34,11 @@ func TestStandardRootTreatsFrameworkAsOneArtifact(t *testing.T) {
 func TestFrameworkHintParentSteps(t *testing.T) {
 	const wrapper = "custom-output/Wrapper.framework"
 	const kit = wrapper + "/Kit.xcframework"
+	for _, bundle := range []string{wrapper, kit} {
+		if got := NormalizeHint(bundle + ".."); got != bundle {
+			t.Errorf("expected trailing punctuation to be removed, got %q", got)
+		}
+	}
 	for _, suffix := range []string{"/..", "/..;", `\..`} {
 		if got := NormalizeHint(wrapper + suffix); got != "" {
 			t.Errorf("expected no bundle for %q, got %q", wrapper+suffix, got)
