@@ -39,6 +39,7 @@ type rootedArtifactEntry struct {
 type linkedBuildRoot struct {
 	search      *fsutil.SearchDirectory
 	aliases     []string
+	caseAliases map[string]bool
 	projectPath string
 	projectLink string
 	dir         string
@@ -184,6 +185,16 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 			link.aliases = append(link.aliases, candidate)
 		}
 	}
+	// Verify case variants while the selected directory still has its name.
+	// After a rename the filesystem cannot distinguish an alias from a typo.
+	if link.projectPath != "" {
+		probe := artifactCollector{hintRoot: project, hintAlias: c.hintAlias, linkedBuild: link}
+		for _, name := range []string{"outputs", "tmp"} {
+			if to, err := dir.Readlink(name); err == nil {
+				probe.resolveOutputDir(to)
+			}
+		}
+	}
 	return link, nil
 }
 
@@ -254,7 +265,7 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 	if err != nil {
 		return link.root, rel, nil
 	}
-	root, dir, err := c.linkedOutputDir(target)
+	root, dir, err := c.resolveOutputDir(target)
 	if err != nil {
 		return nil, "", err
 	}
@@ -265,6 +276,9 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 // need point to the original build, but they can still name the same entry.
 func (c *artifactCollector) isSelectedBuild(path string) bool {
 	link := c.linkedBuild
+	if link.caseAliases[path] {
+		return true
+	}
 	for _, name := range []string{link.projectPath, link.projectLink} {
 		if name == path {
 			return true
@@ -278,6 +292,12 @@ func (c *artifactCollector) isSelectedBuild(path string) bool {
 		}
 		b, err := fsutil.LstatConfined(c.hintRoot, path)
 		if err == nil && fsutil.SameFile(a, b) {
+			if link.dir == "" { // Only record names during the binding probes.
+				if link.caseAliases == nil {
+					link.caseAliases = make(map[string]bool)
+				}
+				link.caseAliases[path] = true
+			}
 			return true
 		}
 	}
@@ -286,9 +306,12 @@ func (c *artifactCollector) isSelectedBuild(path string) bool {
 
 // Resolve only the intermediate directory link. Follow a link before its
 // parent step, and switch back to the selected build whenever we enter it.
-func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, error) {
+func (c *artifactCollector) resolveOutputDir(target string) (*os.Root, string, error) {
 	link := c.linkedBuild
-	root, dir := link.root, "."
+	root, dir := c.hintRoot, "."
+	if link != nil {
+		root = link.root
+	}
 	hops := 0
 	var resolve func(string) error
 	resolve = func(path string) error {
@@ -298,7 +321,13 @@ func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, er
 		}
 		if filepath.IsAbs(path) {
 			path = absoluteBuildPath(path)
-			if rel, ok := buildSuffix(link.root, path, link.aliases...); ok {
+			if link == nil {
+				rel, ok := localAlias(path, c.hintRoot.Name(), c.hintAlias)
+				if !ok {
+					return fs.ErrPermission
+				}
+				root, dir, path = c.hintRoot, ".", rel
+			} else if rel, ok := buildSuffix(link.root, path, link.aliases...); ok {
 				root, dir, path = link.root, ".", rel
 			} else if rel, ok := buildSuffix(c.hintRoot, path, c.hintRoot.Name(), c.hintAlias); ok && link.projectPath != "" {
 				root, dir, path = c.hintRoot, ".", rel
@@ -313,7 +342,7 @@ func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, er
 			case "..":
 				if dir != "." {
 					dir = filepath.Dir(dir)
-				} else if root == link.root && link.projectPath != "" && link.projectPath != "." {
+				} else if link != nil && root == link.root && link.projectPath != "" && link.projectPath != "." {
 					root, dir = c.hintRoot, filepath.Dir(link.projectPath)
 				} else {
 					return fs.ErrPermission
@@ -321,7 +350,7 @@ func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, er
 				continue
 			}
 			next := filepath.Join(dir, part)
-			if root == c.hintRoot && c.isSelectedBuild(next) {
+			if link != nil && root == c.hintRoot && c.isSelectedBuild(next) {
 				root, dir = link.root, "."
 				continue
 			}

@@ -54,6 +54,18 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 	}
 	var dir *os.Root
 	if os.IsPermission(err) {
+		// Resolve intermediate links before the no-follow search. The
+		// output directory itself must still be a real directory.
+		if c.linkedBuild == nil {
+			_, parent, resolveErr := c.resolveOutputDir(filepath.Dir(rel))
+			if os.IsNotExist(resolveErr) {
+				return nil, nil
+			}
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			rel = filepath.Join(parent, filepath.Base(rel))
+		}
 		dir, err = fsutil.OpenConfinedDirectory(root, rel)
 		if err != nil || dir == nil {
 			return nil, err
