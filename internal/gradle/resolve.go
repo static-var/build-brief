@@ -167,14 +167,14 @@ func SanitizeTrackingLine(command string) string {
 // needs redaction, there is no way to tell where its original value ended.
 func SanitizeHistoricCommand(command string) string {
 	label, versioned := strings.CutPrefix(command, trackingLineVersion)
-	for range 8 {
+	for pass := range 8 {
 		args := parseCommandLine(label)
 		safe := SanitizeArgs(args)
 		for i, arg := range args {
 			if arg == safe[i] {
 				continue
 			}
-			if versioned && (arg == "--project-prop=" || arg == "--system-prop=") && safe[i] == arg+"<redacted>" {
+			if pass == 0 && versioned && (arg == "--project-prop=" || arg == "--system-prop=") && safe[i] == arg+"<redacted>" {
 				continue
 			}
 			return redactedLegacyCommand
@@ -187,7 +187,8 @@ func SanitizeHistoricCommand(command string) string {
 		}
 		next := strings.Join(safe, " ")
 		if next == label {
-			return label
+			// Only the parsed text is independent of the history scanner buffer.
+			return next
 		}
 		label = next
 	}

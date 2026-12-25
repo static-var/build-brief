@@ -525,6 +525,8 @@ func TestExpandedHistoryRedactsAmbiguousProperties(t *testing.T) {
 		`gradle --tests "Some'  Test -Ppassword=privateWord extraWord"`,
 		"v2:gradle -Ppassword=privateWord extraWord",
 		"v2:gradle --system-prop password=privateWord extraWord",
+		`v2:gradle --tests "Some Test --project-prop= privateWord extraWord"`,
+		`v2:gradle --tests "Some Test --system-prop= privateWord extraWord"`,
 	} {
 		t.Run(command, func(t *testing.T) {
 			checkExpandedHistory(t, command, "<redacted legacy command>")
@@ -572,5 +574,26 @@ func checkExpandedHistory(t *testing.T, command, want string) {
 		if len(buckets) != 2 || buckets[0].Command != want || buckets[0].SavedTokens != 33 {
 			t.Fatalf("incorrect command attribution after write %d: %+v", i+1, buckets)
 		}
+	}
+}
+
+func TestReportKeepsCommandAfterScannerRefill(t *testing.T) {
+	setTrackingEnv(t)
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := `{"command":"v2:gradle","saved_tokens":1}` + "\n"
+	rest := `{"command":"v2:second","saved_tokens":0}` + "\n"
+	data := first + strings.Repeat(rest, 4096)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := LoadReport("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Summary.ByCommand) != 2 || report.Summary.ByCommand[0].Command != "gradle" || len(report.Recent) == 0 || report.Recent[0].Command != "gradle" {
+		t.Fatalf("first command lost after refill: %+v", report.Summary.ByCommand)
 	}
 }
