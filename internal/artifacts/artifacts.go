@@ -502,24 +502,7 @@ var (
 		return regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?` + hintExtensionGroup + `(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
 	})
 	artifactExtensionPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`) })
-
-	hintExtensionsByFirstByte = buildHintExtensionIndex(hintExtensions)
 )
-
-func buildHintExtensionIndex(extensions []string) [256][]string {
-	var index [256][]string
-	for _, ext := range extensions {
-		if len(ext) < 2 {
-			continue
-		}
-		first := ext[1]
-		if first >= 'A' && first <= 'Z' {
-			first += 'a' - 'A'
-		}
-		index[first] = append(index[first], ext)
-	}
-	return index
-}
 
 var artifactRoots = []artifactRoot{
 	{parts: []string{"outputs", "apk"}},
