@@ -4,7 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestLocalAliasVolume(t *testing.T) {
@@ -38,15 +41,37 @@ func TestLocalAliasVolume(t *testing.T) {
 
 func localAliasTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	return localAliasDir(t, t.TempDir())
+}
+
+func localAliasDir(t *testing.T, path string) string {
+	t.Helper()
+	dir, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	volume := filepath.VolumeName(dir) + `\`
-	if localAliasVolume(volume, driveDevice) == "" {
-		t.Skip("requires a temporary directory on a directly mapped local disk")
+	defer dir.Close()
+
+	// Resolve junctions before checking which drive holds the fixture.
+	buf := make([]uint16, windows.MAX_PATH)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(windows.Handle(dir.Fd()), &buf[0], uint32(len(buf)), 0)
+		if err == windows.ERROR_PATH_NOT_FOUND {
+			t.Skip("temporary directory has no DOS drive mapping")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n >= uint32(len(buf)) {
+			buf = make([]uint16, n+1)
+			continue
+		}
+		resolved := strings.TrimPrefix(windows.UTF16ToString(buf[:n]), `\\?\`)
+		if len(resolved) < 3 || localAliasVolume(resolved[:3], driveDevice) == "" {
+			t.Skip("requires a temporary directory on a directly mapped local disk")
+		}
+		return resolved
 	}
-	return dir
 }
 
 func TestAliasWalkOpensLocalDrive(t *testing.T) {
@@ -86,7 +111,8 @@ func TestAbsoluteBuildThroughJunction(t *testing.T) {
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
-	link, err := c.openBuildLink("build", filepath.Join(base, "alias", "out"))
+	via := filepath.Join(base, "alias", "out")
+	link, err := c.openBuildLink("build", via)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,4 +120,9 @@ func TestAbsoluteBuildThroughJunction(t *testing.T) {
 	if !matchesRoot(link.root, out) {
 		t.Fatal("junction selected the wrong build directory")
 	}
+	t.Run("fixture path", func(t *testing.T) {
+		if got, want := localAliasDir(t, via), localAliasDir(t, out); got != want {
+			t.Fatalf("fixture path through junction = %q, want %q", got, want)
+		}
+	})
 }
