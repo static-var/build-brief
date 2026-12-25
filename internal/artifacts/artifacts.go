@@ -1000,7 +1000,11 @@ func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *s
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
-	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
 		defer closeLink()
 	}
 	for _, root := range artifactRoots {
@@ -1015,7 +1019,11 @@ func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Sna
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
-	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
 		defer closeLink()
 	}
 	for _, root := range artifactRoots {

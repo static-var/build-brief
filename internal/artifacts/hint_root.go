@@ -47,31 +47,35 @@ type linkedBuildRoot struct {
 
 // A standard build directory can point to a separate output volume.
 // Only the ordinary scanner can use that link, never a log hint.
-func (c *artifactCollector) bindBuildLink(buildDir string) func() {
+func (c *artifactCollector) bindBuildLink(buildDir string) (func(), bool) {
 	if c.hintRoot == nil || filepath.Base(buildDir) != "build" {
-		return nil
+		return nil, true
 	}
 	rel, err := filepath.Rel(c.projectDir, buildDir)
 	if err != nil || !filepath.IsLocal(rel) {
-		return nil
+		return nil, false
 	}
 	target, err := c.hintRoot.Readlink(rel)
 	if err != nil {
-		return nil
+		if errors.Is(err, fs.ErrPermission) {
+			c.addError(buildDir, fs.ErrPermission)
+			return nil, false
+		}
+		return nil, true
 	}
 	link, err := c.openBuildLink(rel, target)
 	if err != nil {
 		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
 			c.addError(buildDir, errors.New("could not verify linked build directory"))
 		}
-		return nil
+		return nil, false
 	}
 	link.dir = buildDir
 	c.linkedBuild = link
 	return func() {
 		c.linkedBuild = nil
 		link.close()
-	}
+	}, true
 }
 
 // Ignore repeated separators and dots when comparing an absolute build
@@ -146,7 +150,7 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 		local := parent + sep + target
 		dir, err = project.OpenRoot(local + sep + ".")
 		if err != nil {
-			dir, err = fsutil.OpenRelativeBuildTarget(project, parent, target)
+			dir, err = c.walkBuildPath(local, nil)
 		}
 		target = project.Name() + sep + local
 	}
