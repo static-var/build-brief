@@ -503,21 +503,45 @@ func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot 
 // requested scope. Only an unchanged build uses the scoped fallback.
 func FindGeneratedOrAvailable(projectDir string, startedAt time.Time, snapshot Snapshot, hints, projectPrefixes []string) GeneratedResult {
 	collector := newArtifactCollector(projectDir)
-	collector.available = newScopedArtifactCollector(projectDir, projectPrefixes)
+	collector.pinHints()
+	if collector.hintRoot == nil {
+		return GeneratedResult{Metadata: collector.finish()}
+	}
+	defer collector.closeHints()
+	collector.available = collector.fallbackCollector(projectPrefixes)
 	result := findGenerated(projectDir, startedAt, snapshot, hints, collector)
 	if collector.rootChanged || len(result.Artifacts) != 0 {
 		return result
 	}
+	return collector.withAvailable(result, hints, projectPrefixes)
+}
 
+func (c *artifactCollector) fallbackCollector(prefixes []string) *artifactCollector {
+	fallback := newScopedArtifactCollector(c.projectDir, prefixes)
+	fallback.hintRoot = c.hintRoot
+	return fallback
+}
+
+func (c *artifactCollector) withAvailable(result GeneratedResult, hints, projectPrefixes []string) GeneratedResult {
+	scoped := c.available
 	var available AvailableResult
-	if cached := collector.available; cached != nil && result.Metadata.ErrorCount == 0 {
-		available = AvailableResult{Artifacts: cached.artifacts, Metadata: cached.finish()}
+	if scoped != nil && result.Metadata.ErrorCount == 0 {
+		metadata := scoped.finishScan()
+		available = AvailableResult{Artifacts: scoped.artifacts, Metadata: metadata}
 	} else {
-		available = FindAvailableScopedWithMetadata(projectDir, hints, projectPrefixes)
+		scoped = c.fallbackCollector(projectPrefixes)
+		available = findAvailable(c.projectDir, hints, scoped)
+	}
+	if scoped.rootChanged {
+		return GeneratedResult{Metadata: available.Metadata}
 	}
 	// Gradle can remap a project path. An unscoped match is safe only if unique and complete.
 	if len(projectPrefixes) > 0 && len(available.Artifacts) == 0 {
-		unscoped := FindAvailableWithMetadata(projectDir, hints)
+		all := c.fallbackCollector(nil)
+		unscoped := findAvailable(c.projectDir, hints, all)
+		if all.rootChanged {
+			return GeneratedResult{Metadata: unscoped.Metadata}
+		}
 		if unscoped.Metadata.Discovered == 1 && len(unscoped.Artifacts) == 1 && !unscoped.Metadata.Truncated && unscoped.Metadata.ErrorCount == 0 {
 			available = unscoped
 		}
@@ -533,7 +557,7 @@ func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.SnapshotTruncated = snapshot.Metadata.Truncated()
 	collector.metadata.Truncated = hintsTruncated || collector.metadata.SnapshotTruncated
-	if len(hints) > 0 {
+	if collector.hintRoot == nil && len(hints) > 0 {
 		collector.pinHints()
 		defer collector.closeHints()
 	}
@@ -575,11 +599,14 @@ func FindAvailableWithMetadata(projectDir string, hints []string) AvailableResul
 }
 
 func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes []string) AvailableResult {
+	return findAvailable(projectDir, hints, newScopedArtifactCollector(projectDir, projectPrefixes))
+}
+
+func findAvailable(projectDir string, hints []string, collector *artifactCollector) AvailableResult {
 	hints, hintsTruncated := resolveScanHints(projectDir, hints)
-	collector := newScopedArtifactCollector(projectDir, projectPrefixes)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.Truncated = hintsTruncated
-	if len(hints) > 0 {
+	if collector.hintRoot == nil && len(hints) > 0 {
 		collector.pinHints()
 		defer collector.closeHints()
 	}
@@ -1196,7 +1223,6 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 		collector.record(artifact, true)
 	} else if cached := collector.available; ok && cached != nil && cached.matchesScope(artifact) {
 		cached.coveredHints = collector.coveredHints
-		cached.hintRoot = collector.hintRoot
 		if cached.claimResolvedHint(resolvedPath, entry) {
 			cached.add(artifact)
 		}
