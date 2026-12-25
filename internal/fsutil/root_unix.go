@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -20,7 +21,12 @@ func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 		return nil, err
 	}
 	defer handle.Close()
-	r, err := os.OpenRoot(filepath.Join(project.Name(), rel) + "/.")
+	r, err := project.OpenRoot(rel + "/.")
+	if errors.Is(err, os.ErrPermission) {
+		// Go may need read permission on intermediate directories. Duplicate
+		// the directory reached via search access without resolving its path.
+		r, err = os.OpenRoot("/dev/fd/" + strconv.Itoa(int(handle.Fd())))
+	}
 	if err != nil {
 		return nil, err
 	}
