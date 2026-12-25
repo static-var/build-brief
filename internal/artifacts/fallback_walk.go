@@ -68,13 +68,10 @@ func (c *artifactCollector) withRetryBuild(build string, scan func()) {
 			c.addError(build, err)
 			return
 		}
-		if link.search != nil {
-			defer link.search.Close()
-		} else {
-			defer link.root.Close()
-		}
+		defer link.close()
 		c.linkedBuild = link
 		defer func() { c.linkedBuild = nil }()
+		c.bindOutputParents()
 		scan()
 		after, err := root.Lstat(rel)
 		if err == nil && os.SameFile(before, after) {

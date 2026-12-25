@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -88,5 +89,48 @@ func writeWalkFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWalkFilesBeyondPathLimit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires descriptor-relative access beyond PATH_MAX")
+	}
+	base := t.TempDir()
+	dir, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { dir.Close() }()
+	part := strings.Repeat("d", 180)
+	const depth = 32
+	for range depth {
+		if err := dir.Mkdir(part, 0700); err != nil {
+			t.Fatal(err)
+		}
+		next, err := dir.OpenRoot(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir.Close()
+		dir = next
+	}
+	prefix := strings.Repeat(part+"/", depth)
+	want := make(map[string]bool)
+	for i := range 260 {
+		name := strconv.Itoa(i) + ".class"
+		if err := dir.WriteFile(name, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want[prefix+name] = true
+	}
+	WalkFiles(base, func(path string, info os.FileInfo) {
+		if !want[path] {
+			t.Fatalf("unexpected or duplicate file %q", info.Name())
+		}
+		delete(want, path)
+	})
+	if len(want) != 0 {
+		t.Errorf("lost %d files in a deep directory", len(want))
 	}
 }
