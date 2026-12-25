@@ -553,6 +553,12 @@ func TestRelativeBuildDoesNotFollowReplacedModule(t *testing.T) {
 	if err := os.Rename(module, module+"-old"); err != nil {
 		t.Skip(err)
 	}
+	if next, err := c.readBuildLink(rel); !os.IsNotExist(err) {
+		if next != nil {
+			next.close()
+		}
+		t.Fatalf("expected missing module after rename, got %v", err)
+	}
 	if err := os.Symlink(outside, module); err != nil {
 		t.Fatal(err)
 	}
