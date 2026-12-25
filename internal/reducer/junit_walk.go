@@ -52,6 +52,29 @@ type junitDirEvent struct {
 
 const junitStreamChannelCap = 16
 
+func junitCheckoutInfo(path string) (fs.FileInfo, error) {
+	if runtime.GOOS != "windows" {
+		return os.Lstat(path)
+	}
+	// Windows Lstat defers the file ID lookup. Root.Lstat gets the ID
+	// from the handle while the directory entry is still open.
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(abs)
+	parent, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	name, err := filepath.Rel(dir, abs)
+	if err != nil {
+		return nil, err
+	}
+	return parent.Lstat(name)
+}
+
 func openJUnitCheckout(path string, expected fs.FileInfo) (*os.Root, error) {
 	root, err := os.OpenRoot(path + string(filepath.Separator) + ".")
 	if err != nil {
@@ -90,16 +113,20 @@ func samePathPrefix(a, b string) bool {
 	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
 }
 
-// Search-only ancestors cannot be opened by os.Root. Only discard leading
-// parent steps from the known, non-symlinked discovery path.
+// Only remove leading steps from a parent we reached without symlinks.
 func searchableLinkPath(link, target string) string {
-	if filepath.IsAbs(target) {
-		return target
-	}
 	parent := filepath.Dir(link)
-	for strings.HasPrefix(target, ".."+string(filepath.Separator)) && parent != "." {
-		target = target[3:]
-		parent = filepath.Dir(parent)
+	for {
+		part, rest, ok := strings.Cut(target, string(filepath.Separator))
+		if !ok {
+			break
+		}
+		if part == ".." && parent != "." {
+			parent = filepath.Dir(parent)
+		} else if part != "." && part != "" {
+			break
+		}
+		target = rest
 	}
 	if parent == "." {
 		return target
@@ -117,6 +144,7 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 		return rootedReport{}, err
 	}
 	for hop := 0; hop < 40; hop++ {
+		verifiedParent := hop == 0 || report.root != c.project
 		target, err := report.root.Readlink(report.rel)
 		if report.root != c.project && hop > 0 {
 			_ = report.root.Close()
@@ -131,7 +159,7 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 		report = rootedReport{root: c.project, rel: rel}
 		info, err := c.project.Lstat(rel)
 		if errors.Is(err, fs.ErrPermission) {
-			if hop == 0 && !filepath.IsAbs(target) {
+			if verifiedParent && !filepath.IsAbs(target) {
 				rel = searchableLinkPath(link, target)
 			}
 			parent, name := filepath.Split(rel)

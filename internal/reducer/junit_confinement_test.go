@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -23,7 +24,11 @@ func TestJUnitReportConfinement(t *testing.T) {
 			if err := os.MkdirAll(reports, 0755); err != nil {
 				t.Fatal(err)
 			}
-			for name, target := range map[string]string{"local": local, "sibling": filepath.Join("..", "..", "reports", "local.xml"), "external": remote} {
+			siblingTarget := "." + string(filepath.Separator) + filepath.Join("..", "..", "reports", "local.xml")
+			if err := os.Symlink(siblingTarget, filepath.Join(reports, "alias.xml")); err != nil {
+				t.Skip(err)
+			}
+			for name, target := range map[string]string{"local": local, "sibling": siblingTarget, "linked": "alias.xml", "external": remote} {
 				if err := os.Symlink(target, filepath.Join(reports, "TEST-"+name+".xml")); err != nil {
 					t.Skip(err)
 				}
@@ -44,8 +49,8 @@ func TestJUnitReportConfinement(t *testing.T) {
 			roots := &checkoutRoot{}
 			defer roots.close()
 			selection := selectJUnitReportFilesWithRoot(project, time.Now().Add(-time.Minute), false, inv, roots)
-			if selection.errorCount != 1 || len(selection.files) != 2 {
-				t.Fatalf("want two local reports and one error, got %+v", selection)
+			if selection.errorCount != 1 || len(selection.files) != 3 {
+				t.Fatalf("want three local reports and one error, got %+v", selection)
 			}
 			for _, path := range selection.files {
 				if filepath.Base(path) == "TEST-external.xml" {
@@ -93,8 +98,9 @@ func TestJUnitLinkTargetLookupOrder(t *testing.T) {
 	dir := filepath.Join(project, "app", "build", "test-results", "test")
 	writeGeneratedFile(t, filepath.Join(dir, "ordinary.xml"), "<testsuite/>")
 	writeGeneratedFile(t, filepath.Join(project, "reports", "actual.xml"), "<testsuite/>")
+	targetPath := "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + "ordinary.xml"
 	for name, target := range map[string]string{
-		"TEST-broken.xml": "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + "ordinary.xml",
+		"TEST-parent.xml": targetPath,
 		"TEST-chain.xml":  "alias.xml",
 		"alias.xml":       filepath.Join(project, "reports", "actual.xml"),
 		"TEST-loop.xml":   "TEST-loop.xml",
@@ -106,11 +112,21 @@ func TestJUnitLinkTargetLookupOrder(t *testing.T) {
 	roots := &checkoutRoot{}
 	defer roots.close()
 	sel := selectJUnitReportFilesWithRoot(project, time.Now().Add(-time.Minute), false, semanticInvocation{}, roots)
-	if len(sel.files) != 1 || filepath.Base(sel.files[0]) != "TEST-chain.xml" || sel.errorCount != 2 {
-		t.Fatalf("expected exactly one valid link chain: %+v", sel)
-	}
-	if _, _, err := readJUnitReport(sel.rootedFiles[sel.files[0]], new(bytes.Buffer)); err != nil {
+	want := []string{filepath.Join(dir, "TEST-chain.xml")}
+	// Windows normalizes parent steps before lookup. Compare with the
+	// native lookup of the same raw target on this filesystem.
+	if _, err := os.Stat(dir + string(filepath.Separator) + targetPath); err == nil {
+		want = append(want, filepath.Join(dir, "TEST-parent.xml"))
+	} else if !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+	if !slices.Equal(sel.files, want) || sel.errorCount != 3-len(want) {
+		t.Fatalf("expected %v, got %+v", want, sel)
+	}
+	for _, path := range sel.files {
+		if _, _, err := readJUnitReport(sel.rootedFiles[path], new(bytes.Buffer)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -119,7 +135,7 @@ func TestJUnitCheckoutRejectsReplacedDirectory(t *testing.T) {
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Lstat(path)
+	before, err := junitCheckoutInfo(path)
 	if err != nil {
 		t.Fatal(err)
 	}

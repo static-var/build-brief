@@ -1337,7 +1337,7 @@ func findJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool
 
 func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, selectors []string, matchesScope func(string) bool, onStale func(string, rootedReport), root *checkoutRoot) junitReportSelection {
 	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
-	info, err := os.Lstat(projectDir)
+	info, err := junitCheckoutInfo(projectDir)
 	if err != nil || !info.IsDir() {
 		return selection
 	}
