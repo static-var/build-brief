@@ -5,15 +5,20 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"build-brief/internal/fsutil"
 )
 
 type directHint struct {
-	root *os.Root
-	rel  string
-	info fs.FileInfo
+	root    *os.Root
+	info    fs.FileInfo
+	openErr error
+}
+
+func (h *directHint) close() {
+	if h.root != nil {
+		_ = h.root.Close()
+	}
 }
 
 // A pinned bundle's root reports its name as ".". Classify it by the hint.
@@ -24,78 +29,93 @@ type hintEntry struct {
 
 func (e hintEntry) Name() string { return e.name }
 
-func openHint(projectDir, resolvedPath string) *directHint {
-	project, err := filepath.Abs(projectDir)
+func (c *artifactCollector) pinHints() {
+	project, err := filepath.Abs(c.projectDir)
+	if err == nil {
+		c.hintRoot, err = os.OpenRoot(project)
+	}
 	if err != nil {
+		c.addError(c.projectDir, err)
+	}
+}
+
+func (c *artifactCollector) closeHints() {
+	if c.hintRoot != nil {
+		_ = c.hintRoot.Close()
+	}
+}
+
+func (c *artifactCollector) openHint(resolvedPath string) *directHint {
+	root := c.hintRoot
+	if root == nil {
 		return nil
 	}
-	rel, err := filepath.Rel(project, resolvedPath)
+	rel, err := filepath.Rel(root.Name(), resolvedPath)
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil
 	}
-	root, err := os.OpenRoot(project)
-	if err != nil {
-		return nil
-	}
 	info, err := root.Lstat(rel)
-	if err != nil && !os.IsNotExist(err) {
-		// os.Root rejects absolute links. Retry a local module alias using
-		// the same root and the target's project-relative spelling.
-		for i := range rel {
-			if rel[i] != filepath.Separator {
-				continue
-			}
-			target, readErr := root.Readlink(rel[:i])
-			if readErr != nil || !filepath.IsAbs(target) {
-				continue
-			}
-			if filepath.Clean(target) != target {
-				break
-			}
-			local, relErr := filepath.Rel(project, target)
-			if relErr != nil || !filepath.IsLocal(local) {
-				break
-			}
-			rel = filepath.Join(local, rel[i+1:])
-			info, err = root.Lstat(rel)
+	for hops := 0; err != nil && !os.IsNotExist(err) && hops < 40; hops++ {
+		next, ok := rewriteAbsoluteAlias(root, rel)
+		if !ok || next == rel {
 			break
 		}
+		rel = next
+		info, err = root.Lstat(rel)
 	}
 	if errors.Is(err, fs.ErrPermission) {
 		if _, bundle := artifactKind(filepath.Base(rel), true); bundle {
 			dir, dirErr := fsutil.OpenConfinedDirectory(root, rel)
-			root.Close()
 			if dirErr != nil || dir == nil {
 				return nil
 			}
-			root, rel = dir, "."
 			info, err = dir.Stat(".")
-		} else {
-			info, err = fsutil.StatConfinedFile(root, rel)
+			if err != nil {
+				dir.Close()
+				return nil
+			}
+			return &directHint{root: dir, info: info}
 		}
+		info, err = fsutil.StatConfinedFile(root, rel)
 	}
 	if err != nil || info == nil || info.Mode()&fs.ModeSymlink != 0 {
-		root.Close()
 		return nil
 	}
-	return &directHint{root: root, rel: filepath.ToSlash(rel), info: info}
+	h := &directHint{info: info}
+	if info.IsDir() {
+		h.root, h.openErr = openBundleDirectory(root, rel, info)
+	}
+	return h
 }
 
-func sameHintFile(projectDir, path string, info fs.FileInfo) bool {
-	hint := openHint(projectDir, path)
+// os.Root rejects absolute links. Translate one verified local target at a
+// time, leaving all subsequent lookups relative to the same project handle.
+func rewriteAbsoluteAlias(root *os.Root, rel string) (string, bool) {
+	for i := range rel {
+		if rel[i] != filepath.Separator {
+			continue
+		}
+		target, err := root.Readlink(rel[:i])
+		if err != nil || !filepath.IsAbs(target) {
+			continue
+		}
+		if filepath.Clean(target) != target {
+			break
+		}
+		local, err := filepath.Rel(root.Name(), target)
+		if err != nil || !filepath.IsLocal(local) {
+			break
+		}
+		return filepath.Join(local, rel[i+1:]), true
+	}
+	return "", false
+}
+
+func (c *artifactCollector) sameHintFile(path string, info fs.FileInfo) bool {
+	hint := c.openHint(path)
 	if hint == nil {
 		return false
 	}
-	defer hint.root.Close()
+	defer hint.close()
 	return os.SameFile(hint.info, info)
-}
-
-func (h *directHint) walkDir(displayPath string, visit fs.WalkDirFunc) error {
-	return fs.WalkDir(h.root.FS(), h.rel, func(path string, entry fs.DirEntry, err error) error {
-		suffix := strings.TrimPrefix(path, h.rel)
-		if h.rel == "." && path != "." {
-			suffix = "/" + path
-		}
-		return visit(displayPath+filepath.FromSlash(suffix), entry, err)
-	})
 }

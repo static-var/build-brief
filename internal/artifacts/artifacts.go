@@ -101,6 +101,7 @@ type claimedHint struct {
 }
 
 type artifactCollector struct {
+	hintRoot     *os.Root
 	artifacts    []Artifact
 	projectDir   string
 	scope        []string
@@ -252,7 +253,7 @@ func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) 
 		if len(c.scope) > 0 && !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, existing)}) {
 			continue
 		}
-		if sameHintFile(c.projectDir, existing, info) {
+		if c.sameHintFile(existing, info) {
 			return false
 		}
 	}
@@ -535,6 +536,10 @@ func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot 
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.SnapshotTruncated = snapshot.Metadata.Truncated()
 	collector.metadata.Truncated = hintsTruncated || collector.metadata.SnapshotTruncated
+	if len(hints) > 0 {
+		collector.pinHints()
+		defer collector.closeHints()
+	}
 	classCount := 0
 	codegenCount := 0
 
@@ -586,6 +591,10 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 	collector := newScopedArtifactCollector(projectDir, projectPrefixes)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.Truncated = hintsTruncated
+	if len(hints) > 0 {
+		collector.pinHints()
+		defer collector.closeHints()
+	}
 
 	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -1083,7 +1092,7 @@ func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hint
 			}
 			parent := hint[:j]
 			walked, err := entry.Info()
-			if err != nil || !sameHintFile(c.projectDir, parent, walked) {
+			if err != nil || !c.sameHintFile(parent, walked) {
 				continue
 			}
 			hints[i] = parent
@@ -1197,11 +1206,11 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	if collector.isHintCoveredExact(resolvedPath) {
 		return
 	}
-	hint := openHint(projectDir, resolvedPath)
+	hint := collector.openHint(resolvedPath)
 	if hint == nil {
 		return
 	}
-	defer hint.root.Close()
+	defer hint.close()
 	entry := hint.info
 	if _, ok := artifactKind(filepath.Base(resolvedPath), entry.IsDir()); !ok {
 		return
@@ -1232,11 +1241,11 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 	if collector.isHintCoveredExact(resolvedPath) {
 		return
 	}
-	hint := openHint(projectDir, resolvedPath)
+	hint := collector.openHint(resolvedPath)
 	if hint == nil {
 		return
 	}
-	defer hint.root.Close()
+	defer hint.close()
 	entry := hint.info
 	if _, ok := artifactKind(filepath.Base(resolvedPath), entry.IsDir()); !ok {
 		return
