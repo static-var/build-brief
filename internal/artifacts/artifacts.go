@@ -96,6 +96,7 @@ func MergeScanMetadata(left, right ScanMetadata) ScanMetadata {
 }
 
 type artifactCollector struct {
+	available     *artifactCollector // bounded, scoped fallback for an unchanged build
 	artifacts     []Artifact
 	projectDir    string
 	scope         []string
@@ -121,6 +122,15 @@ func newScopedArtifactCollector(projectDir string, prefixes []string) *artifactC
 		}
 	}
 	return collector
+}
+
+func (c *artifactCollector) record(artifact Artifact, changed bool) {
+	if changed {
+		c.add(artifact)
+		c.available = nil
+	} else if c.available != nil {
+		c.available.add(artifact)
+	}
 }
 
 func (c *artifactCollector) add(artifact Artifact) bool {
@@ -472,9 +482,40 @@ func FindGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 }
 
 func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string) GeneratedResult {
+	return findGenerated(projectDir, startedAt, snapshot, hints, newArtifactCollector(projectDir))
+}
+
+// FindGeneratedOrAvailable prefers newly generated artifacts even outside the
+// requested scope. Only an unchanged build uses the scoped fallback.
+func FindGeneratedOrAvailable(projectDir string, startedAt time.Time, snapshot Snapshot, hints, projectPrefixes []string) GeneratedResult {
+	collector := newArtifactCollector(projectDir)
+	collector.available = newScopedArtifactCollector(projectDir, projectPrefixes)
+	result := findGenerated(projectDir, startedAt, snapshot, hints, collector)
+	if len(result.Artifacts) != 0 {
+		return result
+	}
+
+	var available AvailableResult
+	if cached := collector.available; cached != nil && result.Metadata.ErrorCount == 0 {
+		available = AvailableResult{Artifacts: cached.artifacts, Metadata: cached.finish()}
+	} else {
+		available = FindAvailableScopedWithMetadata(projectDir, hints, projectPrefixes)
+	}
+	// Gradle can remap a project path. An unscoped match is safe only if unique and complete.
+	if len(projectPrefixes) > 0 && len(available.Artifacts) == 0 {
+		unscoped := FindAvailableWithMetadata(projectDir, hints)
+		if unscoped.Metadata.Discovered == 1 && len(unscoped.Artifacts) == 1 && !unscoped.Metadata.Truncated && unscoped.Metadata.ErrorCount == 0 {
+			available = unscoped
+		}
+	}
+	result.Artifacts = available.Artifacts
+	result.Metadata = MergeScanMetadata(result.Metadata, available.Metadata)
+	return result
+}
+
+func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string, collector *artifactCollector) GeneratedResult {
 	hints, hintsTruncated := resolveScanHints(projectDir, hints)
 	threshold := startedAt.Add(-artifactTimeSkew)
-	collector := newArtifactCollector(projectDir)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.SnapshotTruncated = snapshot.Metadata.Truncated()
 	collector.metadata.Truncated = hintsTruncated || collector.metadata.SnapshotTruncated
@@ -1001,26 +1042,19 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 			collector.addError(path, walkErr)
 			return nil
 		}
-		if entry.IsDir() {
-			artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
-			if ok {
-				if shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
-					collector.add(artifact)
-				}
-				// Capture records the whole bundle, including its nested outputs, as one artifact.
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-
 		artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
-		if !ok || !shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
+		if !ok {
 			return nil
 		}
-		collector.add(artifact)
+		changed := shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries)
+		collector.record(artifact, changed)
+		if entry.IsDir() {
+			// Capture records the whole bundle, including its nested outputs, as one artifact.
+			return filepath.SkipDir
+		}
 		return nil
 	})
 	if complete {
@@ -1099,10 +1133,7 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	if !ok {
 		return
 	}
-	if !shouldReportHintState(artifact.Path, state, threshold, snapshot) {
-		return
-	}
-	collector.add(artifact)
+	collector.record(artifact, shouldReportHintState(artifact.Path, state, threshold, snapshot))
 }
 
 func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
