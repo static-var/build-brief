@@ -54,6 +54,16 @@ func (c *artifactCollector) withRetryBuild(build string, scan func()) {
 		return
 	}
 	if before.IsDir() {
+		// Use one handle for all output roots, even if the build name is
+		// replaced and restored between the two identity checks.
+		dir, err := openBundleDirectory(root, rel, before)
+		if err != nil {
+			c.addError(build, err)
+			return
+		}
+		defer dir.Close()
+		c.linkedBuild = &linkedBuildRoot{dir: build, root: dir, projectPath: rel}
+		defer func() { c.linkedBuild = nil }()
 		scan()
 		after, err := root.Lstat(rel)
 		if err == nil && os.SameFile(before, after) {

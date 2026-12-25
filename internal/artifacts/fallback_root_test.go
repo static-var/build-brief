@@ -258,22 +258,38 @@ func TestRemappedAssemblyWithNativeModuleName(t *testing.T) {
 }
 
 func TestRemappedRetryRejectsReplacedBuild(t *testing.T) {
-	project := t.TempDir()
-	build := filepath.Join(project, "app", "build")
-	writeFile(t, filepath.Join(build, "libs", "original.jar"), "original")
-	c := newArtifactCollector(project)
-	c.pinHints()
-	defer c.closeHints()
-	c.withRetryBuild(build, func() {
-		if err := os.Rename(build, build+"-old"); err != nil {
-			t.Skip(err)
-		}
-		writeFile(t, filepath.Join(build, "libs", "replacement.jar"), "other")
-		writeFile(t, filepath.Join(build, "outputs", "apk", "second.apk"), "app")
-		c.scanAvailableOutputs(build, nil, nil)
-	})
-	if len(c.artifacts) != 2 || c.metadata.ErrorCount == 0 {
-		t.Fatalf("stale listing could establish uniqueness: %+v, %+v", c.artifacts, c.metadata)
+	for _, mode := range []string{"temporary", "permanent"} {
+		t.Run(mode, func(t *testing.T) {
+			project := t.TempDir()
+			build := filepath.Join(project, "app", "build")
+			writeFile(t, filepath.Join(build, "libs", "original.jar"), "original")
+			writeFile(t, filepath.Join(build, "outputs", "apk", "second.apk"), "app")
+			c := newArtifactCollector(project)
+			c.pinHints()
+			defer c.closeHints()
+			c.withRetryBuild(build, func() {
+				if err := os.Rename(build, build+"-old"); err != nil {
+					t.Skip(err)
+				}
+				writeFile(t, filepath.Join(build, "libs", "replacement.jar"), "other")
+				c.scanAvailableOutputs(build, nil, nil)
+				if mode == "temporary" {
+					if err := os.Rename(build, build+"-new"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(build+"-old", build); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "JAR", "app/build/libs/original.jar") ||
+				!containsArtifact(c.artifacts, "APK", "app/build/outputs/apk/second.apk") {
+				t.Fatalf("retry lost the original outputs: %+v", c.artifacts)
+			}
+			if (c.metadata.ErrorCount > 0) != (mode == "permanent") {
+				t.Fatalf("unexpected identity check result: %+v", c.metadata)
+			}
+		})
 	}
 }
 
@@ -284,14 +300,20 @@ func TestRemappedRetryFollowsChainedProjectAlias(t *testing.T) {
 	if err := os.Mkdir(build, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("alias", filepath.Join(build, "outputs")); err != nil {
-		t.Skip(err)
-	}
 	if err := os.Symlink("../shared", filepath.Join(build, "alias")); err != nil {
 		t.Skip(err)
 	}
-	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
-	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
-		t.Fatalf("lost project output through chained alias: %+v", got)
+	for _, target := range []string{"alias", filepath.Join(build, "alias")} {
+		outputs := filepath.Join(build, "outputs")
+		if err := os.Symlink(target, outputs); err != nil {
+			t.Skip(err)
+		}
+		got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+		if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
+			t.Fatalf("lost project output through %q: %+v", target, got)
+		}
+		if err := os.Remove(outputs); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
