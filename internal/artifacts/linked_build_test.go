@@ -482,3 +482,44 @@ func TestLinkedOutputsUnderSearchOnlyDirectory(t *testing.T) {
 		t.Fatalf("lost an accessible output: %+v", got)
 	}
 }
+func TestCaseVariantOutputAfterBuildRename(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "build")
+	target := filepath.Join(project, "real")
+	variant := filepath.Join(project, "REAL")
+	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "apk")
+	want := int64(3)
+	if err := os.Mkdir(variant, 0700); err == nil {
+		writeFile(t, filepath.Join(variant, "shared/apk/app.apk"), "distinct")
+		want = 8
+	} else if !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", build); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("../REAL/shared", filepath.Join(target, "outputs")); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	link, err := c.openBuildLink("build", "real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.root.Close()
+	link.dir, c.linkedBuild = build, link
+	if err := os.Rename(target, target+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "replacement")
+	root, rel, err := c.artifactLocation(filepath.Join(build, "outputs/apk/app.apk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || info.Size() != want {
+		t.Fatalf("wrong case-variant output, want %d bytes: %v, %v", want, info, err)
+	}
+}

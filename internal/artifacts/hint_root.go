@@ -320,6 +320,29 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 	return root, filepath.Join(dir, rest), nil
 }
 
+// Compare the two spellings to each other. After a rename neither one
+// need point to the original build, but they can still name the same entry.
+func (c *artifactCollector) isSelectedBuild(path string) bool {
+	link := c.linkedBuild
+	for _, name := range []string{link.projectPath, link.projectLink} {
+		if name == path {
+			return true
+		}
+		if !strings.EqualFold(name, path) {
+			continue
+		}
+		a, err := fsutil.LstatConfined(c.hintRoot, name)
+		if err != nil {
+			continue
+		}
+		b, err := fsutil.LstatConfined(c.hintRoot, path)
+		if err == nil && fsutil.SameFile(a, b) {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve only the intermediate directory link. Follow a link before its
 // parent step, and switch back to the selected build whenever we enter it.
 func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, error) {
@@ -357,7 +380,7 @@ func (c *artifactCollector) linkedOutputDir(target string) (*os.Root, string, er
 				continue
 			}
 			next := filepath.Join(dir, part)
-			if root == c.hintRoot && (next == link.projectPath || next == link.projectLink) {
+			if root == c.hintRoot && c.isSelectedBuild(next) {
 				root, dir = link.root, "."
 				continue
 			}
