@@ -55,3 +55,40 @@ func TestDirectHintsStayInsideProject(t *testing.T) {
 		})
 	}
 }
+
+func TestHintRejectsOutsideAliasBackIntoCheckout(t *testing.T) {
+	project := t.TempDir()
+	module := filepath.Join(project, "module")
+	writeFile(t, filepath.Join(module, "app.jar"), "jar")
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.Symlink(module, outside); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(project, "alias")); err != nil {
+		t.Skip(err)
+	}
+	got := FindAvailableWithMetadata(project, []string{"alias/app.jar"})
+	if len(got.Artifacts) != 0 {
+		t.Fatalf("followed an untrusted absolute alias: %+v", got)
+	}
+}
+
+func TestHintUsesVerifiedCheckoutAlias(t *testing.T) {
+	project := t.TempDir()
+	real, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Symlink(project, checkout); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(project, "module/app.jar"), "jar")
+	if err := os.Symlink(filepath.Join(real, "module"), filepath.Join(project, "alias")); err != nil {
+		t.Skip(err)
+	}
+	got := FindAvailableWithMetadata(checkout, []string{"alias/app.jar"})
+	if len(got.Artifacts) != 1 || got.Artifacts[0].Path != "alias/app.jar" {
+		t.Fatalf("lost a local alias: %+v", got)
+	}
+}

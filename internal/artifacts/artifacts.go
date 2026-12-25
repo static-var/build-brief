@@ -104,6 +104,7 @@ type artifactCollector struct {
 	available    *artifactCollector // bounded, scoped fallback for an unchanged build
 	linkedBuild  *linkedBuildRoot
 	hintRoot     *os.Root
+	hintAlias    string
 	rootChanged  bool
 	artifacts    []Artifact
 	projectDir   string
@@ -521,6 +522,7 @@ func FindGeneratedOrAvailable(projectDir string, startedAt time.Time, snapshot S
 func (c *artifactCollector) fallbackCollector(prefixes []string) *artifactCollector {
 	fallback := newScopedArtifactCollector(c.projectDir, prefixes)
 	fallback.hintRoot = c.hintRoot
+	fallback.hintAlias = c.hintAlias
 	return fallback
 }
 
@@ -631,7 +633,7 @@ func findAvailable(projectDir string, hints []string, collector *artifactCollect
 	}
 
 	window := newScanWindow(projectDir, collector, hints, nil, nil)
-	walkBuildDirs(projectDir, func(path string, err error) {
+	collector.walkBuildDirs(func(path string, err error) {
 		if err != nil {
 			window.submitWalkError(path, err)
 			return
@@ -1039,12 +1041,13 @@ func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactColle
 	if closeLink != nil {
 		defer closeLink()
 	}
-	outputs := inspectOutputs(nil, buildDir)
+	outputs := collector.listOutputs(buildDir)
 	for _, root := range artifactRoots {
 		if !outputs.has(root.parts[0]) {
 			continue
 		}
-		walkArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), collector, hints, collector.visitAvailable)
+		path := filepath.Join(append([]string{buildDir}, root.parts...)...)
+		collector.walkOutputRoot(path, hints, collector.visitAvailable)
 	}
 }
 
@@ -1176,7 +1179,7 @@ func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hint
 }
 
 func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
-	collector.walkGeneratedRoot(rootDir, hints, func(path string, entry fs.DirEntry) error {
+	collector.walkOutputRoot(rootDir, hints, func(path string, entry fs.DirEntry) error {
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}

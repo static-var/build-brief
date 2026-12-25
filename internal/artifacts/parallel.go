@@ -166,10 +166,10 @@ func (w *scanWindow) submitGenerated(buildDir string, threshold time.Time, snaps
 	ch := make(chan scannedBuildResult, 1)
 	w.active = append(w.active, scannedBuildSlot{ch: ch})
 	local := newArtifactCollector(w.projectDir)
-	local.hintRoot = w.collector.hintRoot
+	local.hintRoot, local.hintAlias = w.collector.hintRoot, w.collector.hintAlias
 	if w.collector.available != nil {
 		local.available = newArtifactCollector(w.projectDir)
-		local.available.hintRoot = w.collector.hintRoot
+		local.available.hintRoot, local.available.hintAlias = local.hintRoot, local.hintAlias
 		local.available.scope = w.collector.available.scope
 	}
 	go func() {
@@ -198,7 +198,7 @@ func (w *scanWindow) submitAvailable(buildDir string) {
 	w.active = append(w.active, scannedBuildSlot{ch: ch})
 	go func() {
 		local := newArtifactCollector(w.projectDir)
-		local.hintRoot = w.collector.hintRoot
+		local.hintRoot, local.hintAlias = w.collector.hintRoot, w.collector.hintAlias
 		local.scope = scope
 		scanAvailableBuildDir(buildDir, w.projectDir, local, localHints)
 		ch <- scannedBuildResult{

@@ -3,6 +3,7 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,11 +30,21 @@ func OpenRelativeBuildTarget(project *os.Root, parent, target string) (*os.Root,
 	defer handle.Close()
 	r, err := os.OpenRoot("/dev/fd/" + strconv.Itoa(fd))
 	if err != nil {
-		return reopenWithoutFDPath(project, parent+"/"+target, handle)
+		return reopenBuildTarget(project, parent+"/"+target, handle)
 	}
 	if err := verifyRoot(r, fd); err != nil {
 		r.Close()
 		return nil, err
 	}
 	return r, nil
+}
+
+func reopenBuildTarget(project *os.Root, rel string, handle *os.File) (*os.Root, error) {
+	root, err := reopenWithoutFDPath(project, rel, handle)
+	if errors.Is(err, unix.ENAMETOOLONG) {
+		// Cleaning can change the meaning of ".." after a link. Require
+		// the shorter name to match the directory already opened by openat.
+		return reopenWithoutFDPath(project, filepath.Clean(rel), handle)
+	}
+	return root, err
 }
