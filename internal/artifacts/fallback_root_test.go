@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFallbackKeepsOriginalCheckout(t *testing.T) {
@@ -54,5 +55,26 @@ func TestRejectedUnscopedRetryKeepsEveryDiagnostic(t *testing.T) {
 	got := rejectedFallback(generated, scoped, retry).Metadata
 	if strings.Join(got.Errors, ",") != "first,second,changed" || got.ErrorCount != 3 || got.ErrorBytes != 18 || !got.HintsTruncated || !got.SnapshotTruncated || !got.Truncated || got.Discovered != 0 || got.Reported != 0 || got.Skipped != 0 {
 		t.Fatalf("unexpected retry metadata: %+v", got)
+	}
+}
+
+func TestAssemblyFallbackUsesLinkedBuildWithoutTrustingOtherHints(t *testing.T) {
+	project := t.TempDir()
+	module := filepath.Join(project, "app")
+	if err := os.Mkdir(module, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	writeFile(t, filepath.Join(target, "libs", "release.jar"), "output")
+	writeFile(t, filepath.Join(target, "custom", "extra.jar"), "ignored")
+	if err := os.Symlink(target, filepath.Join(module, "build")); err != nil {
+		t.Skip(err)
+	}
+	snapshot := Capture(project)
+	for _, hints := range [][]string{nil, {"app/build/custom/extra.jar"}} {
+		got := FindGeneratedOrAvailable(project, time.Now(), snapshot, hints, []string{"app"})
+		if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "app/build/libs/release.jar" || got.Artifacts[0].SizeBytes != 6 {
+			t.Fatalf("unexpected linked fallback: %+v", got)
+		}
 	}
 }
