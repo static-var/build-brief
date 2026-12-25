@@ -4,6 +4,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"syscall"
+
+	"build-brief/internal/fsutil"
 )
 
 // A unique match requires a complete listing of the original checkout.
@@ -56,13 +60,21 @@ func (c *artifactCollector) withRetryBuild(build string, scan func()) {
 	if before.IsDir() {
 		// Use one handle for all output roots, even if the build name is
 		// replaced and restored between the two identity checks.
-		dir, err := openBundleDirectory(root, rel, before)
+		link := &linkedBuildRoot{dir: build, projectPath: rel}
+		link.root, err = openBundleDirectory(root, rel, before)
+		if errors.Is(err, syscall.EACCES) {
+			link.search, err = fsutil.OpenSearchDirectory(root, rel, before)
+		}
 		if err != nil {
 			c.addError(build, err)
 			return
 		}
-		defer dir.Close()
-		c.linkedBuild = &linkedBuildRoot{dir: build, root: dir, projectPath: rel}
+		if link.search != nil {
+			defer link.search.Close()
+		} else {
+			defer link.root.Close()
+		}
+		c.linkedBuild = link
 		defer func() { c.linkedBuild = nil }()
 		scan()
 		after, err := root.Lstat(rel)
@@ -78,7 +90,18 @@ func (c *artifactCollector) walkOutputRoot(path string, hints []string, visit fu
 		walkArtifactRoot(path, c, hints, visit)
 		return
 	}
-	dir, err := c.openOutputDirectory(path)
+	var dir *directHint
+	var err error
+	if link := c.linkedBuild; link != nil && link.search != nil {
+		dir, err = link.openSearchOutput(path)
+		if dir != nil {
+			// Bundle metadata must use the same verified output as the walk.
+			c.linkedBuild = &linkedBuildRoot{dir: path, root: dir.root}
+			defer func() { c.linkedBuild = link }()
+		}
+	} else {
+		dir, err = c.openOutputDirectory(path)
+	}
 	if dir == nil {
 		c.setCoverage(path, hints, false)
 		c.addError(path, err)
@@ -86,4 +109,21 @@ func (c *artifactCollector) walkOutputRoot(path string, hints []string, visit fu
 	}
 	defer dir.close()
 	walkArtifactEntries(path, c, hints, dir, visit)
+}
+
+func (link *linkedBuildRoot) openSearchOutput(path string) (*directHint, error) {
+	rel, err := filepath.Rel(link.dir, path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := link.search.OpenRoot(rel)
+	if root == nil {
+		return nil, err
+	}
+	info, err := root.Stat(".")
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return &directHint{root: root, info: info}, nil
 }
