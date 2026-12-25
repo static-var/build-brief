@@ -35,8 +35,39 @@ type rootedArtifactEntry struct {
 	hint *directHint
 }
 
-// The ordinary walk supplies candidate names only. Obtain the metadata and
-// bundle contents from the same project handle used for direct hints.
+type linkedBuildRoot struct {
+	dir  string
+	root *os.Root
+}
+
+// A standard build directory can point to a separate output volume.
+// Only the ordinary scanner can use that link, never a log hint.
+func (c *artifactCollector) bindBuildLink(buildDir string) func() {
+	if c.hintRoot == nil || filepath.Base(buildDir) != "build" {
+		return nil
+	}
+	rel, err := filepath.Rel(c.projectDir, buildDir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	target, err := c.hintRoot.Readlink(rel)
+	if err != nil {
+		return nil
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(c.hintRoot.Name(), filepath.Dir(rel)) + string(filepath.Separator) + target
+	}
+	dir, err := os.OpenRoot(target + string(filepath.Separator) + ".")
+	if err != nil {
+		return nil
+	}
+	c.linkedBuild = &linkedBuildRoot{dir: buildDir, root: dir}
+	return func() {
+		c.linkedBuild = nil
+		_ = dir.Close()
+	}
+}
+
 func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rootedArtifactEntry, error) {
 	if c.hintRoot == nil || entry.Type()&fs.ModeSymlink != 0 {
 		return nil, nil
@@ -44,11 +75,20 @@ func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rooted
 	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
 		return nil, nil
 	}
-	full, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
+	var h *directHint
+	if link := c.linkedBuild; link != nil {
+		rel, err := filepath.Rel(link.dir, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			return nil, fs.ErrPermission
+		}
+		h = openRootedArtifact(link.root, rel)
+	} else {
+		full, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		h = c.openHint(full)
 	}
-	h := c.openHint(full)
 	if h == nil {
 		return nil, errors.New("could not verify artifact in the selected project")
 	}
@@ -101,6 +141,10 @@ func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil
 	}
+	return openRootedArtifact(root, rel)
+}
+
+func openRootedArtifact(root *os.Root, rel string) *directHint {
 	info, err := root.Lstat(rel)
 	for hops := 0; err != nil && !os.IsNotExist(err) && hops < 40; hops++ {
 		next, ok := rewriteAbsoluteAlias(root, rel)
