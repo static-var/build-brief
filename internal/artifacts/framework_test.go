@@ -427,6 +427,11 @@ func TestRepeatedGeneratedBundleHintsReportOneReadError(t *testing.T) {
 	if !containsArtifact(got.Artifacts, "XCFRAMEWORK", bundle) || got.Metadata.Discovered != 1 || got.Metadata.ErrorCount != 1 {
 		t.Fatalf("expected one bundle and one read error: %+v", got)
 	}
+	stale := FindGeneratedWithMetadata(project, time.Now().Add(time.Hour), Snapshot{}, hints)
+	if stale.Metadata.Discovered != 0 || stale.Metadata.ErrorCount != 1 {
+		t.Fatalf("expected one read error for repeated unchanged bundle hints: %+v", stale)
+	}
+
 }
 
 func TestScopedBundleAliasStopsAtOuterFramework(t *testing.T) {
@@ -440,5 +445,15 @@ func TestScopedBundleAliasStopsAtOuterFramework(t *testing.T) {
 	got := FindAvailableScopedWithMetadata(project, []string{nested}, []string{"app"})
 	if got.Metadata.Discovered != 1 || !containsArtifact(got.Artifacts, "FRAMEWORK", outer) {
 		t.Fatalf("expected only the in-scope outer bundle: %+v", got)
+	}
+}
+
+func TestNestedHintInSkippedBuildTree(t *testing.T) {
+	project := t.TempDir()
+	const kit = "buildSrc/build/XCFrameworks/Wrapper.framework/Kit.xcframework"
+	writeFile(t, filepath.Join(project, kit, "Info.plist"), "kit")
+	result := FindAvailableScopedWithMetadata(project, []string{kit}, []string{kit})
+	if result.Metadata.Discovered != 1 || !containsArtifact(result.Artifacts, "XCFRAMEWORK", kit) {
+		t.Fatalf("expected the explicitly hinted kit in a skipped build tree: %+v", result)
 	}
 }
