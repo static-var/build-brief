@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -12,9 +13,10 @@ import (
 )
 
 type buildParent struct {
-	root *os.Root
-	rel  string
-	info fs.FileInfo
+	root     *os.Root
+	rel      string
+	info     fs.FileInfo
+	borrowed bool
 }
 
 type buildParents []buildParent
@@ -27,7 +29,7 @@ func (dirs *buildParents) close() {
 
 func (dirs *buildParents) pop() {
 	last := len(*dirs) - 1
-	if parent := (*dirs)[last]; parent.rel == "." {
+	if parent := (*dirs)[last]; parent.rel == "." && !parent.borrowed {
 		parent.root.Close()
 	}
 	*dirs = (*dirs)[:last]
@@ -81,14 +83,14 @@ func (dirs *buildParents) enter(name string, info fs.FileInfo) error {
 	if parent.rel == "." && len(*dirs) < maxParents {
 		dir, err := openBundleDirectory(parent.root, name, info)
 		if err == nil {
-			*dirs = append(*dirs, buildParent{root: dir, rel: "."})
+			*dirs = append(*dirs, buildParent{root: dir, rel: ".", info: info})
 			return nil
 		}
 		if !errors.Is(err, syscall.EACCES) {
 			return err
 		}
 	}
-	*dirs = append(*dirs, buildParent{parent.root, filepath.Join(parent.rel, name), info})
+	*dirs = append(*dirs, buildParent{root: parent.root, rel: filepath.Join(parent.rel, name), info: info})
 	return nil
 }
 
@@ -126,7 +128,7 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 			continue
 		case "..":
 			if path == canonical && filepath.Dir(path) != path {
-				if err := parents.checkoutParents(canonical, c.hintRoot); err != nil {
+				if err := parents.leaveCheckout(c); err != nil {
 					return nil, fs.ErrPermission
 				}
 				path = filepath.Dir(path)
@@ -190,8 +192,8 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 	return parents[len(parents)-1].open()
 }
 
-// Only a parent step above the checkout needs its physical ancestors.
-// Rebuild the stack without following redirects, then check the final entry.
+// Select physical parents at the same time as the checkout. Never reopen
+// them by pathname when a later build link steps above the checkout.
 func (dirs *buildParents) checkoutParents(canonical string, checkout *os.Root) error {
 	dirs.close()
 	volume := filepath.VolumeName(canonical) + string(filepath.Separator)
@@ -224,7 +226,35 @@ func (dirs *buildParents) checkoutParents(canonical string, checkout *os.Root) e
 	return nil
 }
 
+func (dirs *buildParents) leaveCheckout(c *artifactCollector) error {
+	saved := c.hintParents
+	if len(saved) == 0 || !matchesRoot(c.hintRoot, c.hintAlias) {
+		return fs.ErrPermission
+	}
+	entry, _, err := saved[len(saved)-1].lookup(filepath.Base(c.hintAlias))
+	if err != nil || !sameDirectoryInfo(c.hintRoot, entry) {
+		return fs.ErrPermission
+	}
+	dirs.pop()
+	// Keep the walker's handles when it followed the physical path.
+	if len(*dirs) > 0 && slices.EqualFunc((*dirs)[1:], saved[1:], func(a, b buildParent) bool {
+		return fsutil.SameFile(a.info, b.info)
+	}) {
+		return nil
+	}
+	// An alias can have entirely different ancestors.
+	dirs.close()
+	*dirs = append(*dirs, saved...)
+	for i := range *dirs {
+		(*dirs)[i].borrowed = true
+	}
+	return nil
+}
+
 func (c *artifactCollector) checkoutRedirect(parent buildParent, name string, info fs.FileInfo, target string) bool {
+	if filepath.IsAbs(target) {
+		target = absoluteBuildPath(target)
+	}
 	if fsutil.SameFile(info, c.hintEntry) || target == c.hintRoot.Name() || target == c.hintAlias && target != "" {
 		return true
 	}
@@ -270,9 +300,22 @@ func (dirs buildParents) verifyVariant(original, other string, c *artifactCollec
 	if err != nil || !filepath.IsLocal(rel) {
 		return false
 	}
-	entry, err := common.Lstat(rel)
-	if err != nil || !fsutil.SameFile(entry, c.hintEntry) && !sameDirectory(common, rel, project) {
-		return false
+	if !sameDirectory(common, rel, project) {
+		// An alias can point above the common ancestor. Resolve its current
+		// link text under the selected volume, keeping parent steps intact.
+		target, err := common.Readlink(rel)
+		if err != nil {
+			return false
+		}
+		sep := string(filepath.Separator)
+		volume := filepath.VolumeName(owner) + sep
+		if !filepath.IsAbs(target) {
+			target = filepath.Dir(owner) + sep + target
+		}
+		suffix, ok := strings.CutPrefix(absoluteBuildPath(target), volume)
+		if !ok || !sameDirectory(dirs[0].root, suffix, project) {
+			return false
+		}
 	}
 	dir, err := common.Open(".")
 	if err != nil {

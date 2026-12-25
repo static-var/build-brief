@@ -105,6 +105,7 @@ type artifactCollector struct {
 	hintRoot     *os.Root
 	hintAlias    string
 	hintEntry    fs.FileInfo
+	hintParents  buildParents
 	rootChanged  bool
 	artifacts    []Artifact
 	projectDir   string
