@@ -1,7 +1,5 @@
-// Package hook implements the PreToolUse guardrail that agent plugins run
-// before each shell command. It reads the agent's hook payload from stdin and,
-// when the command is a routine Gradle invocation, blocks it and suggests the
-// build-brief equivalent using the agent's own decision format.
+// Package hook handles PreToolUse events for agent plugins. It rewrites routine
+// Gradle commands or suggests a replacement in the agent's decision format.
 package hook
 
 import (
@@ -18,9 +16,11 @@ import (
 
 // Agent names accepted by Run, as used in `build-brief hook <agent>`.
 const (
-	Claude  = "claude"
-	Codex   = "codex"
-	Copilot = "copilot"
+	Claude      = "claude"
+	Codex       = "codex"
+	Copilot     = "copilot"
+	Antigravity = "antigravity"
+	Agy         = "agy"
 )
 
 const denyReason = "Routine Gradle command or chain intercepted by build-brief. Insert the following executable before supported Gradle executables, keeping the original arguments and shell operators. Leave pipeline segments and batch launchers unchanged. For availability checks, look up this executable instead of Gradle. Use the quoting for your tool shell. Command text is omitted to protect credentials.\n"
@@ -29,12 +29,21 @@ var executable = os.Executable
 
 // Agents lists the supported agent names.
 func Agents() []string {
-	return []string{Claude, Codex, Copilot}
+	return []string{Claude, Codex, Copilot, Antigravity, Agy}
+}
+
+func hookExecutable() (string, error) {
+	binary, err := executable()
+	if err != nil && filepath.IsAbs(os.Args[0]) {
+		// An absolute launch path validates this exact executable without searching PATH.
+		return exec.LookPath(os.Args[0])
+	}
+	return binary, err
 }
 
 // Run handles one hook invocation for agent and returns the process exit code.
 // Payloads that cannot be parsed, other tools, and commands without a routine
-// Gradle segment are allowed silently, so a hook never blocks unrelated work.
+// Gradle segment leave the agent's normal permission checks in place.
 func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var parse func([]byte) (string, bool)
 	switch agent {
@@ -44,6 +53,8 @@ func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 		parse = codexCommand
 	case Copilot:
 		parse = copilotCommand
+	case Antigravity, Agy:
+		return runAntigravity(stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "build-brief: hook requires one of: %s\n", strings.Join(Agents(), ", "))
 		return 2
@@ -57,11 +68,7 @@ func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !ok || strings.TrimSpace(command) == "" {
 		return 0
 	}
-	binary, resolveErr := executable()
-	if resolveErr != nil && filepath.IsAbs(os.Args[0]) {
-		// An absolute launch path validates this exact executable without searching PATH.
-		binary, resolveErr = exec.LookPath(os.Args[0])
-	}
+	binary, resolveErr := hookExecutable()
 	_, changed := rewrite.ShellCommandWithExecutable(command, binary)
 	var powerShellChanged bool
 	if agent == Codex {
