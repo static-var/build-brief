@@ -497,6 +497,11 @@ func (c *artifactCollector) pinHints() {
 		c.hintRoot, err = os.OpenRoot(project)
 		if err == nil {
 			c.hintAlias = resolvedRootName(c.hintRoot, project)
+			if c.hintAlias != "" && c.hintAlias != project {
+				if entry, e := os.Lstat(project); e == nil && isBuildRedirect(entry) && matchesRoot(c.hintRoot, project) {
+					c.hintEntry = entry
+				}
+			}
 		}
 	}
 	if err != nil {

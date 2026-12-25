@@ -208,3 +208,64 @@ func TestReopenedBuildParentRejectsReplacement(t *testing.T) {
 		t.Fatalf("used replacement parent: %q, %v", link, err)
 	}
 }
+
+func TestCheckoutLinkSpellings(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("requires Unix parent steps")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "source/project")
+	alias := filepath.Join(base, "wrapper/checkout")
+	variant := filepath.Join(base, "wrapper/CHECKOUT")
+	writeFile(t, filepath.Join(project, "out/app.jar"), "original")
+	writeFile(t, filepath.Join(base, "source/cache/app.jar"), "cache")
+	if err := os.Mkdir(filepath.Dir(alias), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../source/project", alias); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(alias)
+	c.pinHints()
+	defer c.closeHints()
+	check := func(target, expected string) {
+		t.Helper()
+		dir, err := c.openAbsoluteBuild(target)
+		if err != nil {
+			t.Errorf("%q: %v", target, err)
+			return
+		}
+		defer dir.Close()
+		if !matchesRoot(dir, expected) {
+			t.Errorf("wrong build for %q", target)
+		}
+	}
+	if _, err := os.Lstat(variant); os.IsNotExist(err) {
+		writeFile(t, filepath.Join(variant, "out/app.jar"), "distinct")
+		check(variant+"/out", variant+"/out")
+		upper := filepath.Join(base, "source/PROJECT")
+		if err := os.Symlink("project", upper); err != nil {
+			t.Fatal(err)
+		}
+		check(upper+"/out", project+"/out")
+	} else {
+		check(variant+"/../cache", filepath.Join(base, "source/cache"))
+	}
+	if err := os.Rename(filepath.Dir(project), filepath.Join(base, "old")); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(base, "other/project/out/app.jar"), "wrong")
+	if err := os.Symlink("other", filepath.Dir(project)); err != nil {
+		t.Fatal(err)
+	}
+	check(alias+"/out", filepath.Join(base, "old/project/out"))
+	if dir, err := c.openAbsoluteBuild(alias + "/../cache"); !os.IsPermission(err) {
+		if dir != nil {
+			dir.Close()
+		}
+		t.Errorf("used unverified physical parent: %v", err)
+	}
+}

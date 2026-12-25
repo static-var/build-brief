@@ -125,6 +125,13 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 		case "", ".":
 			continue
 		case "..":
+			if path == canonical && filepath.Dir(path) != path {
+				if err := parents.checkoutParents(canonical, c.hintRoot); err != nil {
+					return nil, fs.ErrPermission
+				}
+				path = filepath.Dir(path)
+				continue
+			}
 			path = filepath.Dir(path)
 			if len(parents) > 1 {
 				parents.pop()
@@ -132,39 +139,47 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 			continue
 		}
 		next := filepath.Join(path, part)
-		if next == canonical {
+		local := next == canonical || next == c.hintRoot.Name()
+		var info fs.FileInfo
+		var link string
+		if !local {
+			var err error
+			info, link, err = parent.lookup(part)
+			if variant := c.variantOf(next); variant != "" {
+				switch {
+				case err != nil:
+					return nil, fs.ErrPermission
+				case isBuildRedirect(info):
+					if !c.checkoutRedirect(*parent, part, info, link) {
+						return nil, fs.ErrPermission
+					}
+					local = true
+				case !info.IsDir() || !parents.verifyVariant(variant, next, c, info):
+					return nil, fs.ErrPermission
+				}
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if local {
 			project, err := c.hintRoot.OpenRoot(".")
 			if err != nil {
 				return nil, err
 			}
 			parents = append(parents, buildParent{root: project, rel: "."})
+			path = canonical
+			continue
+		}
+		if info.IsDir() && !isBuildRedirect(info) {
+			if err := parents.enter(part, info); err != nil {
+				return nil, err
+			}
 			path = next
 			continue
 		}
-		// A checkout alias can have a different physical parent even when
-		// its spelling differs from the canonical name only in case.
-		link := canonical
-		if next != c.hintRoot.Name() {
-			info, redirect, err := parent.lookup(part)
-			variant := c.variantOf(next)
-			if variant != "" && (err != nil || !info.IsDir() || isBuildRedirect(info) ||
-				!parents.verifyVariant(variant, next, c.hintRoot, info)) {
-				return nil, fs.ErrPermission
-			}
-			if err != nil {
-				return nil, err
-			}
-			if info.IsDir() && !isBuildRedirect(info) {
-				path = next
-				if err := parents.enter(part, info); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			if redirect == "" {
-				return nil, syscall.ENOTDIR
-			}
-			link = redirect
+		if link == "" {
+			return nil, syscall.ENOTDIR
 		}
 		hops++
 		if hops > 40 {
@@ -173,6 +188,52 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 		target = filepath.FromSlash(link) + sep + target
 	}
 	return parents[len(parents)-1].open()
+}
+
+// Only a parent step above the checkout needs its physical ancestors.
+// Rebuild the stack without following redirects, then check the final entry.
+func (dirs *buildParents) checkoutParents(canonical string, checkout *os.Root) error {
+	dirs.close()
+	volume := filepath.VolumeName(canonical) + string(filepath.Separator)
+	root, err := os.OpenRoot(volume)
+	if err != nil {
+		return err
+	}
+	*dirs = append(*dirs, buildParent{root: root, rel: "."})
+	parent := filepath.Dir(canonical)
+	for name := range strings.SplitSeq(strings.TrimPrefix(parent, volume), string(filepath.Separator)) {
+		if name == "" {
+			continue
+		}
+		info, link, err := (*dirs)[len(*dirs)-1].lookup(name)
+		if err != nil || link != "" || !info.IsDir() {
+			return fs.ErrPermission
+		}
+		if err := dirs.enter(name, info); err != nil {
+			return err
+		}
+	}
+	pinned, err := checkout.Stat(".")
+	if err != nil {
+		return err
+	}
+	entry, _, err := (*dirs)[len(*dirs)-1].lookup(filepath.Base(canonical))
+	if err != nil || !fsutil.SameFile(entry, pinned) {
+		return fs.ErrPermission
+	}
+	return nil
+}
+
+func (c *artifactCollector) checkoutRedirect(parent buildParent, name string, info fs.FileInfo, target string) bool {
+	if fsutil.SameFile(info, c.hintEntry) || target == c.hintRoot.Name() || target == c.hintAlias && target != "" {
+		return true
+	}
+	dir, err := parent.open()
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	return sameDirectory(dir, name, c.hintRoot)
 }
 
 func (c *artifactCollector) variantOf(path string) string {
@@ -185,7 +246,8 @@ func (c *artifactCollector) variantOf(path string) string {
 }
 
 // Check both names under the same ancestor that selected the candidate.
-func (dirs buildParents) verifyVariant(original, other string, project *os.Root, candidate fs.FileInfo) bool {
+func (dirs buildParents) verifyVariant(original, other string, c *artifactCollector, candidate fs.FileInfo) bool {
+	project := c.hintRoot
 	if pinned, err := project.Stat("."); err == nil && fsutil.SameFile(pinned, candidate) {
 		return true
 	}
@@ -205,7 +267,11 @@ func (dirs buildParents) verifyVariant(original, other string, project *os.Root,
 	}
 	defer common.Close()
 	rel, err := filepath.Rel(filepath.Dir(original), owner)
-	if err != nil || !filepath.IsLocal(rel) || !sameDirectory(common, rel, project) {
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	entry, err := common.Lstat(rel)
+	if err != nil || !fsutil.SameFile(entry, c.hintEntry) && !sameDirectory(common, rel, project) {
 		return false
 	}
 	dir, err := common.Open(".")
