@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -853,25 +852,14 @@ func walkBuildDirs(projectDir string, visit func(string, error)) {
 		if !entry.IsDir() || ShouldSkipDir(entry) {
 			return
 		}
-		dir, err := os.Open(path)
-		if err != nil {
-			visit(path, err)
-			return
-		}
-		children, err := dir.ReadDir(-1)
-		dir.Close()
+		children, err := os.ReadDir(path)
 		if err != nil {
 			visit(path, err)
 		}
-		dirs := children[:0]
 		for _, child := range children {
 			if child.IsDir() || child.Name() == "build" {
-				dirs = append(dirs, child)
+				walk(filepath.Join(path, child.Name()), child)
 			}
-		}
-		slices.SortFunc(dirs, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-		for _, child := range dirs {
-			walk(filepath.Join(path, child.Name()), child)
 		}
 	}
 	walk(projectDir, fs.FileInfoToDirEntry(info))
