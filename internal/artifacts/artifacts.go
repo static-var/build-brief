@@ -262,7 +262,7 @@ func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) 
 		if len(c.scope) > 0 && !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, existing)}) {
 			continue
 		}
-		if existingInfo, err := os.Lstat(existing); err == nil && os.SameFile(existingInfo, info) {
+		if sameHintFile(c.projectDir, existing, info) {
 			return false
 		}
 	}
@@ -1055,7 +1055,7 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, true, nil, nil)
+		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, true, nil, nil, filepath.WalkDir)
 		if !ok {
 			return nil
 		}
@@ -1114,35 +1114,25 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 // A scoped hint can use another spelling of a directory the walk pruned.
 // Keep that spelling, but only collapse aliases of the bundle we visited.
 func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hints []string) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return
-	}
-	depth := strings.Count(absolute, string(filepath.Separator))
 	for i, hint := range hints {
 		if c.isHintCoveredExact(hint) || !strings.EqualFold(filepath.Ext(hint), ".xcframework") {
 			continue
 		}
-		// Case folding can change the number of bytes in a path component.
-		left := depth
 		for j := range hint {
-			if hint[j] != filepath.Separator {
-				continue
-			}
-			if left > 0 {
-				left--
+			if hint[j] != filepath.Separator || !strings.EqualFold(filepath.Base(hint[:j]), entry.Name()) {
 				continue
 			}
 			parent := hint[:j]
-			if !strings.EqualFold(parent, absolute) {
-				break
-			}
 			walked, err := entry.Info()
-			if err != nil {
-				return
+			if err != nil || !sameHintFile(c.projectDir, parent, walked) {
+				continue
 			}
-			if alias, err := os.Lstat(parent); err == nil && os.SameFile(walked, alias) {
-				hints[i] = parent
+			hints[i] = parent
+			if c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, path)}) {
+				if c.coveredHints == nil {
+					c.coveredHints = make(map[string]bool)
+				}
+				c.coveredHints[parent] = true
 			}
 			break
 		}
@@ -1158,7 +1148,7 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 		if entry.IsDir() && snapshot.Captured {
 			baseline = snapshot.ArtifactEntries[relativeArtifactPath(projectDir, path)].bundle
 		}
-		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, false, baseline, collector.addError)
+		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, false, baseline, collector.addError, filepath.WalkDir)
 		if !ok {
 			return nil
 		}
@@ -1239,25 +1229,27 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	if collector.isHintCoveredExact(resolvedPath) {
 		return
 	}
-	entry, err := os.Lstat(resolvedPath)
-	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
+	hint := openHint(projectDir, resolvedPath)
+	if hint == nil {
 		return
 	}
-	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
+	defer hint.root.Close()
+	entry := hint.info
+	if _, ok := artifactKind(filepath.Base(resolvedPath), entry.IsDir()); !ok {
 		return
 	}
 	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
 	if !collector.matchesScope(Artifact{Path: artifactPath}) || !collector.canClaimResolvedHint(resolvedPath, entry) {
 		return
 	}
-	dirEntry := fs.FileInfoToDirEntry(entry)
+	dirEntry := hintEntry{fs.FileInfoToDirEntry(entry), filepath.Base(resolvedPath)}
 	var baseline *bundleSnapshotEvidence
 	if snapshot.Captured && entry.IsDir() {
 		if before, ok := snapshot.ArtifactEntries[artifactPath]; ok && before.partial {
 			baseline = before.bundle
 		}
 	}
-	artifact, state, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, baseline, collector.addError)
+	artifact, state, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, baseline, collector.addError, hint.walkDir)
 	// Remember the exact lookup even when unchanged. Only a reported hit
 	// can suppress other spellings that identify the same file.
 	claim := claimedHint{path: resolvedPath}
@@ -1277,11 +1269,13 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 	if collector.isHintCoveredExact(resolvedPath) {
 		return
 	}
-	entry, err := os.Lstat(resolvedPath)
-	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
+	hint := openHint(projectDir, resolvedPath)
+	if hint == nil {
 		return
 	}
-	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
+	defer hint.root.Close()
+	entry := hint.info
+	if _, ok := artifactKind(filepath.Base(resolvedPath), entry.IsDir()); !ok {
 		return
 	}
 	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
@@ -1292,8 +1286,8 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 		return
 	}
 
-	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, _, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, nil, collector.addError)
+	dirEntry := hintEntry{fs.FileInfoToDirEntry(entry), filepath.Base(resolvedPath)}
+	artifact, _, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, nil, collector.addError, hint.walkDir)
 	if !ok {
 		return
 	}
@@ -1301,10 +1295,10 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 }
 
 func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportError func(string, error)) (Artifact, SnapshotEntry, bool) {
-	return buildArtifactWithBaseline(path, entry, projectDir, false, nil, reportError)
+	return buildArtifactWithBaseline(path, entry, projectDir, false, nil, reportError, filepath.WalkDir)
 }
 
-func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error)) (Artifact, SnapshotEntry, bool) {
+func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error), walk func(string, fs.WalkDirFunc) error) (Artifact, SnapshotEntry, bool) {
 	info, err := entry.Info()
 	if err != nil {
 		if reportError != nil {
@@ -1326,7 +1320,7 @@ func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string
 		Kind:            kind,
 	}
 	if entry.IsDir() {
-		state = directorySnapshot(path, info.ModTime(), captureEvidence, baseline, reportError)
+		state = directorySnapshot(path, info.ModTime(), captureEvidence, baseline, reportError, walk)
 		state.Kind = kind
 	}
 
@@ -1617,7 +1611,7 @@ func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
 	return absolutePath, true
 }
 
-func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error)) SnapshotEntry {
+func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error), walk func(string, fs.WalkDirFunc) error) SnapshotEntry {
 	summary := SnapshotEntry{
 		ModTimeUnixNano: initialModTime.UnixNano(),
 	}
@@ -1631,7 +1625,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 		}
 		members = make([]bundleMemberSnapshot, 0, len(baseline.members))
 	}
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			summary.partial = true
 			if reportError != nil {
