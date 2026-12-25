@@ -350,8 +350,19 @@ func newScanWindow(projectDir string, collector *artifactCollector, hints []stri
 	}
 }
 
+func (w *scanWindow) ensureCapacity() {
+	for len(w.active) >= w.limit {
+		w.drainOne()
+	}
+}
+
 func (w *scanWindow) submitWalkError(path string, err error) {
 	if w.limit <= 1 || len(w.active) == 0 {
+		w.collector.addError(path, err)
+		return
+	}
+	w.ensureCapacity()
+	if len(w.active) == 0 {
 		w.collector.addError(path, err)
 		return
 	}
@@ -363,9 +374,7 @@ func (w *scanWindow) submitGenerated(buildDir string, threshold time.Time, snaps
 		scanBuildDir(buildDir, w.projectDir, threshold, snapshot, w.collector, w.hints, w.classCount, w.codegenCount)
 		return
 	}
-	for w.inFlightCount() >= w.limit {
-		w.drainOne()
-	}
+	w.ensureCapacity()
 	localHints := slices.Clone(w.hints)
 	origHints := slices.Clone(w.hints)
 	ch := make(chan scannedBuildResult, 1)
@@ -389,9 +398,7 @@ func (w *scanWindow) submitAvailable(buildDir string) {
 		scanAvailableBuildDir(buildDir, w.projectDir, w.collector, w.hints)
 		return
 	}
-	for w.inFlightCount() >= w.limit {
-		w.drainOne()
-	}
+	w.ensureCapacity()
 	localHints := slices.Clone(w.hints)
 	origHints := slices.Clone(w.hints)
 	scope := w.collector.scope
@@ -407,16 +414,6 @@ func (w *scanWindow) submitAvailable(buildDir string) {
 			origHints: origHints,
 		}
 	}()
-}
-
-func (w *scanWindow) inFlightCount() int {
-	n := 0
-	for _, s := range w.active {
-		if s.ch != nil {
-			n++
-		}
-	}
-	return n
 }
 
 func (w *scanWindow) drainOne() {
