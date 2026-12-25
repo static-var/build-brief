@@ -200,9 +200,10 @@ func skipSystemStream(data []byte, i int, tag []byte) (int, bool) {
 			}
 			return 0, false
 		}
-		// Reject &, ], non-ASCII, or invalid XML control chars so encoding/xml validates them.
+		// Reject &, the forbidden ]]> sequence, non-ASCII, or invalid XML
+		// control chars so encoding/xml validates them. Ordinary ']' stays fast.
 		c := data[i]
-		if c == '&' || c == ']' || !isValidFastXMLChar(c) {
+		if c == '&' || (c == ']' && bytes.HasPrefix(data[i:], []byte("]]>"))) || !isValidFastXMLChar(c) {
 			return 0, false
 		}
 		i++

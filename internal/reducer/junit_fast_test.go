@@ -115,6 +115,16 @@ func TestParseFastJUnitSuiteMatchesXMLUnmarshal(t *testing.T) {
 			wantFast: false,
 		},
 		{
+			name:     "ordinary closing brackets in system-out stay on fast path",
+			xml:      `<testsuite><testcase name="ok"/><system-out>[INFO] done [1/1]</system-out></testsuite>`,
+			wantFast: true,
+		},
+		{
+			name:     "forbidden cdata end sequence outside cdata falls back",
+			xml:      `<testsuite><testcase name="ok"/><system-out>bad ]]> sequence</system-out></testsuite>`,
+			wantFast: false,
+		},
+		{
 			name:     "xml comment falls back",
 			xml:      `<!-- comment --><testsuite><testcase name="a"/></testsuite>`,
 			wantFast: false,
