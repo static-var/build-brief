@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"build-brief/internal/artifacts"
+	"build-brief/internal/fsutil"
 )
 
 type rootedReport struct {
@@ -169,7 +170,7 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 			if parent == "" || parent != filepath.Clean(parent) || !filepath.IsLocal(parent) {
 				return rootedReport{}, err
 			}
-			r, openErr := openConfinedDirectory(c.project, parent)
+			r, openErr := fsutil.OpenConfinedDirectory(c.project, parent)
 			if openErr != nil {
 				return rootedReport{}, openErr
 			}
@@ -213,7 +214,7 @@ func (w *junitWalk) results(buildPath string) bool {
 	if err != nil || !filepath.IsLocal(rel) {
 		return true
 	}
-	r, err := openConfinedDirectory(w.roots.project, rel)
+	r, err := fsutil.OpenConfinedDirectory(w.roots.project, rel)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			addSelectionError(w.selection, w.projectDir, resultsPath, err)

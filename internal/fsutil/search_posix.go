@@ -1,7 +1,7 @@
 //go:build freebsd || aix || solaris
 
-package reducer
+package fsutil
 
 import "golang.org/x/sys/unix"
 
-const junitDirSearchFlag = unix.O_SEARCH
+const dirSearchFlag = unix.O_SEARCH

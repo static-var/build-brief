@@ -1,6 +1,6 @@
 //go:build unix
 
-package reducer
+package fsutil
 
 import (
 	"errors"
@@ -12,9 +12,26 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Pin a readable directory below a search-only ancestor. Verify the
-// checkout and the resulting os.Root against the descriptor walk.
-func openConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
+// OpenConfinedDirectory pins a readable directory below a search-only ancestor.
+// It returns nil without an error for missing directories and links.
+func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
+	handle, err := openConfined(project, rel, true)
+	if handle == nil {
+		return nil, err
+	}
+	defer handle.Close()
+	r, err := os.OpenRoot(filepath.Join(project.Name(), rel) + "/.")
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyRoot(r, int(handle.Fd())); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+func openConfined(project *os.Root, rel string, directory bool) (*os.File, error) {
 	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
 		return nil, os.ErrPermission
 	}
@@ -37,12 +54,22 @@ func openConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	for len(parts) > 0 {
-		flags := junitDirSearchFlag
+		flags := dirSearchFlag | unix.O_DIRECTORY
 		if len(parts) == 1 {
-			flags = unix.O_RDONLY
+			flags = unix.O_RDONLY | unix.O_DIRECTORY
+			if !directory {
+				var st unix.Stat_t
+				if err := unix.Fstatat(curFD, parts[0], &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+					return nil, err
+				}
+				if st.Mode&unix.S_IFMT != unix.S_IFREG {
+					return nil, os.ErrPermission
+				}
+				flags = unix.O_RDONLY | unix.O_NONBLOCK
+			}
 		}
-		nextFD, err := openatUnixNoEINTR(curFD, parts[0], flags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
-		if errors.Is(err, unix.EACCES) && junitDirSearchFlag == unix.O_RDONLY && len(parts) > 1 {
+		nextFD, err := openatUnixNoEINTR(curFD, parts[0], flags|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+		if errors.Is(err, unix.EACCES) && dirSearchFlag == unix.O_RDONLY && len(parts) > 1 {
 			nextFD, err = openThroughSearchOnly(curFD, parts[0], parts[1])
 			parts = parts[1:]
 		}
@@ -56,15 +83,9 @@ func openConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 		curFD = nextFD
 		parts = parts[1:]
 	}
-	r, err := os.OpenRoot(filepath.Join(projectDir, rel) + "/.")
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyRoot(r, curFD); err != nil {
-		_ = r.Close()
-		return nil, err
-	}
-	return r, nil
+	file := os.NewFile(uintptr(curFD), rel)
+	curFD = -1
+	return file, nil
 }
 
 func verifyRoot(r *os.Root, fd int) error {

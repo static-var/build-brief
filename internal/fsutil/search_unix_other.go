@@ -1,7 +1,7 @@
 //go:build unix && !linux && !darwin && !freebsd && !aix && !solaris
 
-package reducer
+package fsutil
 
 import "golang.org/x/sys/unix"
 
-const junitDirSearchFlag = unix.O_RDONLY
+const dirSearchFlag = unix.O_RDONLY
