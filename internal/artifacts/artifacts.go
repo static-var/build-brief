@@ -1046,7 +1046,7 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 				partialDirs = append(partialDirs, path+string(filepath.Separator))
 			}
 			collector.setCoverage(path, hints, false)
-			collector.addError(path, walkErr)
+			collector.addWalkError(rootDir, path, walkErr)
 			return nil
 		}
 		// WalkDir can still return children after a directory read error.
