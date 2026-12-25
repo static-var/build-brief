@@ -43,9 +43,9 @@ func pluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
 	if result.Offset != 8 || result.Magic != fileSecMagic || result.Length < 44 || result.Size != 12+result.Length {
 		return nil, fmt.Errorf("invalid plugin directory ACL for %s", root.Name())
 	}
-	if result.Count == ^uint32(0) {
+	if result.Count == ^uint32(0) { // KAUTH_FILESEC_NOACL
 		return info, nil
-	} // KAUTH_FILESEC_NOACL
+	}
 	if result.Count > uint32(len(result.Entries)) || result.Length != 44+24*result.Count {
 		return nil, fmt.Errorf("incomplete plugin directory ACL for %s", root.Name())
 	}
