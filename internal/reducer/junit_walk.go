@@ -92,27 +92,39 @@ func openJUnitCheckout(path string, expected fs.FileInfo) (*os.Root, error) {
 	return nil, errors.New("project directory changed during JUnit discovery")
 }
 
-// JUnit discovery excludes linked checkouts, even when the link points
-// back to the original directory. Check the name before reopening results.
+// Resolve all components under the pinned checkout, then check that its
+// name still denotes the same directory before accepting the results.
 func (c *checkoutRoot) openReportDirectory(rel string) (*os.Root, error) {
-	current, err := junitCheckoutInfo(filepath.Clean(c.project.Name()))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	dir, err := fsutil.OpenConfinedDirectory(c.project, rel)
+	if err != nil || dir == nil {
 		return nil, err
 	}
+	if err := c.checkName(); err != nil {
+		_ = dir.Close()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return dir, nil
+}
+
+func (c *checkoutRoot) checkName() error {
+	current, err := junitCheckoutInfo(filepath.Clean(c.project.Name()))
+	if err != nil {
+		return err
+	}
 	if !current.IsDir() || current.Mode()&fs.ModeSymlink != 0 {
-		return nil, nil
+		return fs.ErrNotExist
 	}
 	pinned, err := c.project.Stat(".")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !os.SameFile(current, pinned) {
-		return nil, errors.New("project directory changed during JUnit discovery")
+		return errors.New("project directory changed during JUnit discovery")
 	}
-	return fsutil.OpenConfinedDirectory(c.project, rel)
+	return nil
 }
 
 // Absolute targets must name this checkout. Keep the rest verbatim so the
