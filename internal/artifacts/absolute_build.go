@@ -110,18 +110,37 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 	if !filepath.IsAbs(target) {
 		return nil, fs.ErrInvalid
 	}
-	return c.walkBuildPath(target, nil)
+	return c.walkBuildPath(target, nil, false)
 }
 
-// A checkout alias must resolve to its current destination. Start at the
-// verified common ancestor and disable shortcuts to the pinned checkout.
-func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os.Root, error) {
-	checkAlias := len(from) != 0
+// A module path comes from the directory walk, which skips symlinks.
+// Only the build link itself may select a directory outside the project.
+func (c *artifactCollector) buildLinkParents(rel string) (buildParents, error) {
+	parents := buildParents{{root: c.hintRoot, rel: ".", borrowed: true}}
+	module := filepath.Dir(rel)
+	if module == "." {
+		return parents, nil
+	}
+	for name := range strings.SplitSeq(module, string(filepath.Separator)) {
+		info, _, err := parents[len(parents)-1].lookup(name)
+		if err != nil || !info.IsDir() || isBuildRedirect(info) {
+			parents.close()
+			return nil, fs.ErrPermission
+		}
+		if err := parents.enter(name, info); err != nil {
+			parents.close()
+			return nil, err
+		}
+	}
+	return parents, nil
+}
+
+// An alias check must follow links to the current destination. A build
+// target starts at its selected module and can use the pinned checkout.
+func (c *artifactCollector) walkBuildPath(target string, from buildParents, checkAlias bool) (*os.Root, error) {
 	var parents buildParents
 	defer parents.close()
-	if checkAlias {
-		parents.borrow(from)
-	}
+	parents.borrow(from)
 	sep := string(filepath.Separator)
 	var path string
 	canonical := c.hintAlias
@@ -129,10 +148,10 @@ func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os
 		canonical = c.hintRoot.Name()
 	}
 	if !checkAlias && !filepath.IsAbs(target) {
-		// Resolve relative links from the open checkout. A parent step
-		// above it must use the same verified ancestors as an absolute link.
 		path = canonical
-		parents = append(parents, buildParent{root: c.hintRoot, rel: ".", borrowed: true})
+		for _, parent := range from[1:] {
+			path = filepath.Join(path, parent.info.Name())
+		}
 	}
 	hops := 0
 	for target != "" {
@@ -304,7 +323,7 @@ func (c *artifactCollector) checkoutRedirect(parents buildParents, name string, 
 }
 
 func (c *artifactCollector) resolvesCheckout(parents buildParents, rel string) bool {
-	dir, err := c.walkBuildPath(rel, parents)
+	dir, err := c.walkBuildPath(rel, parents, true)
 	if err != nil {
 		return false
 	}

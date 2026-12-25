@@ -60,15 +60,15 @@ func (c *artifactCollector) bindBuildLink(buildDir string) (func(), bool) {
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil, false
 	}
-	target, err := c.hintRoot.Readlink(rel)
-	if err != nil {
+	entry, err := c.hintRoot.Lstat(rel)
+	if err != nil || !isBuildRedirect(entry) {
 		if errors.Is(err, fs.ErrPermission) {
 			c.addError(buildDir, fs.ErrPermission)
 			return nil, false
 		}
 		return nil, true
 	}
-	link, err := c.openBuildLink(rel, target)
+	link, err := c.readBuildLink(rel)
 	if err != nil {
 		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
 			c.addError(buildDir, errors.New("could not verify linked build directory"))
@@ -136,10 +136,24 @@ func buildSuffix(root *os.Root, target string, names ...string) (string, bool) {
 	return "", false
 }
 
-// Resolve the link text once. The build link itself can change mid-scan.
-func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
+func (c *artifactCollector) readBuildLink(rel string) (*linkedBuildRoot, error) {
+	parents, err := c.buildLinkParents(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer parents.close()
+	_, target, err := parents[len(parents)-1].lookup(filepath.Base(rel))
+	if err != nil {
+		return nil, err
+	}
+	if target == "" {
+		return nil, fs.ErrPermission
+	}
+	return c.resolveBuildLink(rel, target, parents)
+}
+
+func (c *artifactCollector) resolveBuildLink(rel, target string, parents buildParents) (*linkedBuildRoot, error) {
 	project := c.hintRoot
-	parent := filepath.Dir(rel)
 	sep := string(filepath.Separator)
 	var dir *os.Root
 	var err error
@@ -152,12 +166,15 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 			dir, err = c.openAbsoluteBuild(target)
 		}
 	} else {
-		local := parent + sep + target
-		dir, err = project.OpenRoot(local + sep + ".")
-		if err != nil {
-			dir, err = c.walkBuildPath(local, nil)
+		target = filepath.FromSlash(target)
+		parent := parents[len(parents)-1]
+		if parent.rel == "." {
+			dir, err = parent.root.OpenRoot(target + sep + ".")
 		}
-		target = project.Name() + sep + local
+		if dir == nil {
+			dir, err = c.walkBuildPath(target, parents, false)
+		}
+		target = filepath.Join(project.Name(), filepath.Dir(rel)) + sep + target
 	}
 	if err != nil {
 		return nil, err
@@ -592,7 +609,7 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 
 func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	hint, err := c.lookupHint(resolvedPath)
-	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || c.failedHints[resolvedPath] {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return hint
 	}
 	_, bundle := artifactKind(filepath.Base(resolvedPath), true)
@@ -601,9 +618,23 @@ func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	}
 	// Suppress duplicate diagnostics without claiming an unverified artifact.
 	if c.failedHints == nil {
-		c.failedHints = make(map[string]bool)
+		c.failedHints = make(map[string]fs.FileInfo)
 	}
-	c.failedHints[resolvedPath] = true
+	info, reported := c.failedHints[resolvedPath]
+	if failure, ok := err.(*bundleOpenError); ok {
+		info = failure.info
+	}
+	c.failedHints[resolvedPath] = info
+	if reported {
+		return nil
+	}
+	if info != nil {
+		for name, previous := range c.failedHints {
+			if name != resolvedPath && strings.EqualFold(name, resolvedPath) && fsutil.SameFile(previous, info) {
+				return nil
+			}
+		}
+	}
 	c.addError(resolvedPath, err)
 	return nil
 }
@@ -662,10 +693,21 @@ func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) (*dire
 		return nil, nil
 	}
 	if info.IsDir() {
-		return openBundleHint(root, rel, info)
+		hint, err := openBundleHint(root, rel, info)
+		if err != nil {
+			return nil, &bundleOpenError{err, info}
+		}
+		return hint, nil
 	}
 	return &directHint{info: info}, nil
 }
+
+type bundleOpenError struct {
+	error
+	info fs.FileInfo
+}
+
+func (e *bundleOpenError) Unwrap() error { return e.error }
 
 func openBundleHint(root *os.Root, rel string, expected fs.FileInfo) (*directHint, error) {
 	dir, err := openBundleDirectory(root, rel, expected)
