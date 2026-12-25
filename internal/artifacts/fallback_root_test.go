@@ -317,3 +317,45 @@ func TestRemappedRetryFollowsChainedProjectAlias(t *testing.T) {
 		}
 	}
 }
+
+func TestRemappedRetryThroughSearchOnlyBuild(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "app", "build")
+	const jar = "app/build/libs/app.jar"
+	writeFile(t, filepath.Join(project, jar), "original")
+	if err := os.Chmod(build, 0111); err != nil {
+		t.Skip(err)
+	}
+	defer os.Chmod(build, 0700)
+	if _, err := os.ReadDir(build); !os.IsPermission(err) {
+		t.Skip("requires a searchable directory without read access")
+	}
+
+	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != jar {
+		t.Fatalf("lost the only accessible output: %+v", got)
+	}
+
+	t.Run("temporary replacement", func(t *testing.T) {
+		c := newArtifactCollector(project)
+		c.pinHints()
+		defer c.closeHints()
+		c.withRetryBuild(build, func() {
+			if err := os.Rename(build, build+"-old"); err != nil {
+				t.Skip(err)
+			}
+			defer os.Chmod(build+"-old", 0700)
+			writeFile(t, filepath.Join(build, "libs", "other.jar"), "replacement")
+			c.scanAvailableOutputs(build, nil, nil)
+			if err := os.Rename(build, build+"-new"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(build+"-old", build); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if c.metadata.ErrorCount != 0 || len(c.artifacts) != 1 || c.artifacts[0].Path != jar {
+			t.Fatalf("lost the original build: %+v, %+v", c.artifacts, c.metadata)
+		}
+	})
+}

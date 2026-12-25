@@ -25,14 +25,26 @@ func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 	if errors.Is(err, os.ErrPermission) {
 		// Go may need read permission on intermediate directories. Duplicate
 		// the directory reached via search access without resolving its path.
-		r, err = os.OpenRoot("/dev/fd/" + strconv.Itoa(int(handle.Fd())))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, os.ErrPermission) {
-			return reopenWithoutFDPath(project, rel, handle)
-		}
+		return rootFromHandle(project, rel, handle)
 	}
 	if err != nil {
 		return nil, err
 	}
+	return verifiedRoot(r, handle)
+}
+
+func rootFromHandle(project *os.Root, rel string, handle *os.File) (*os.Root, error) {
+	r, err := os.OpenRoot("/dev/fd/" + strconv.Itoa(int(handle.Fd())))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, os.ErrPermission) {
+		return reopenWithoutFDPath(project, rel, handle)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return verifiedRoot(r, handle)
+}
+
+func verifiedRoot(r *os.Root, handle *os.File) (*os.Root, error) {
 	if err := verifyRoot(r, int(handle.Fd())); err != nil {
 		_ = r.Close()
 		return nil, err
@@ -59,21 +71,23 @@ func reopenWithoutFDPath(project *os.Root, rel string, handle *os.File) (*os.Roo
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyRoot(r, int(handle.Fd())); err != nil {
-		_ = r.Close()
-		return nil, err
-	}
-	return r, nil
+	return verifiedRoot(r, handle)
 }
 
 func openConfinedDir(project *os.Root, rel string, finalAccess int) (*os.File, error) {
-	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
-		return nil, os.ErrPermission
-	}
 	dir, err := project.OpenFile(".", unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, err
 	}
+	defer dir.Close()
+	return openBelow(dir, rel, finalAccess)
+}
+
+func openBelow(parent *os.File, rel string, finalAccess int) (*os.File, error) {
+	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
+		return nil, os.ErrPermission
+	}
+	dir := parent
 	parts := strings.Split(rel, string(filepath.Separator))
 	for len(parts) > 0 {
 		flags := dirSearchFlag
@@ -86,7 +100,9 @@ func openConfinedDir(project *os.Root, rel string, finalAccess int) (*os.File, e
 			nextFD, err = openThroughSearchOnly(curFD, parts[0], parts[1])
 			parts = parts[1:]
 		}
-		_ = dir.Close()
+		if dir != parent {
+			_ = dir.Close()
+		}
 		if err != nil {
 			if isSkipDirProbeErr(err) {
 				return nil, nil

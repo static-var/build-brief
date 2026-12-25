@@ -37,6 +37,7 @@ type rootedArtifactEntry struct {
 }
 
 type linkedBuildRoot struct {
+	search      *fsutil.SearchDirectory
 	aliases     []string
 	projectPath string
 	projectLink string
