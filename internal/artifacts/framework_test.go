@@ -442,3 +442,13 @@ func TestScopedBundleAliasStopsAtOuterFramework(t *testing.T) {
 		t.Fatalf("expected only the in-scope outer bundle: %+v", got)
 	}
 }
+
+func TestNestedHintInSkippedBuildTree(t *testing.T) {
+	project := t.TempDir()
+	const kit = "buildSrc/build/XCFrameworks/Wrapper.framework/Kit.xcframework"
+	writeFile(t, filepath.Join(project, kit, "Info.plist"), "kit")
+	result := FindAvailableScopedWithMetadata(project, []string{kit}, []string{kit})
+	if result.Metadata.Discovered != 1 || !containsArtifact(result.Artifacts, "XCFRAMEWORK", kit) {
+		t.Fatalf("expected the explicitly hinted kit in a skipped build tree: %+v", result)
+	}
+}
