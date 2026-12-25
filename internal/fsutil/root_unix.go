@@ -26,7 +26,35 @@ func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 		// Go may need read permission on intermediate directories. Duplicate
 		// the directory reached via search access without resolving its path.
 		r, err = os.OpenRoot("/dev/fd/" + strconv.Itoa(int(handle.Fd())))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, os.ErrPermission) {
+			return reopenWithoutFDPath(project, rel, handle)
+		}
 	}
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyRoot(r, int(handle.Fd())); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// Minimal containers can lack /dev/fd. Accept a pathname lookup only
+// when both the checkout and the opened child match their pinned handles.
+func reopenWithoutFDPath(project *os.Root, rel string, handle *os.File) (*os.Root, error) {
+	pinned, err := project.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	current, err := os.Stat(project.Name())
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(pinned, current) {
+		return nil, os.ErrPermission
+	}
+	r, err := os.OpenRoot(filepath.Join(project.Name(), rel) + "/.")
 	if err != nil {
 		return nil, err
 	}
