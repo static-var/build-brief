@@ -613,3 +613,50 @@ func TestBuildKeepsBoundOutputLinks(t *testing.T) {
 		t.Errorf("lost original lookup failure: %v", err)
 	}
 }
+
+func TestSearchOnlyOutputParentKeepsOriginalChildren(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "build")
+	if err := os.Symlink("real", build); err != nil {
+		t.Skip(err)
+	}
+	paths := []string{"tmp/kotlin-classes/App.class", "outputs/apk/app.apk"}
+	for _, path := range paths {
+		writeFile(t, filepath.Join(project, "real", path), "old")
+		parent := filepath.Join(build, filepath.Dir(filepath.Dir(path)))
+		if err := os.Chmod(parent, 0111); err != nil {
+			t.Skip(err)
+		}
+		defer os.Chmod(parent, 0700)
+		if _, err := os.ReadDir(parent); !os.IsPermission(err) {
+			t.Skip("requires a search-only directory")
+		}
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	link, err := c.openBuildLink("build", "real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.close()
+	link.dir = build
+	c.linkedBuild = link
+	for _, path := range paths {
+		parent := filepath.Join(build, filepath.Dir(filepath.Dir(path)))
+		if err := os.Rename(parent, parent+"-old"); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(parent+"-old", 0700)
+		file := filepath.Join(build, path)
+		writeFile(t, file, "replacement")
+		root, rel, err := c.artifactLocation(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := root.ReadFile(rel)
+		if err != nil || string(got) != "old" {
+			t.Errorf("%s got %q, %v", path, got, err)
+		}
+	}
+}
