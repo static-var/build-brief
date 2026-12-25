@@ -58,11 +58,27 @@ func isValidExpandedRecord(rawLine []byte, rec Record) bool {
 
 func minPreMigrationPayloadBytes(rec Record) int {
 	cmd := strings.TrimPrefix(rec.Command, "v2:")
-	minCmd := len(cmd) - 9*strings.Count(cmd, "<redacted>")
+	minCmd := minJSONStringBytes(cmd) - 9*strings.Count(cmd, "<redacted>")
 	if minCmd < 0 {
 		minCmd = 0
 	}
-	return len(rec.ProjectPath) + minCmd + len(rec.Mode) + len(rec.RawLogPath)
+	return minJSONStringBytes(rec.ProjectPath) + minCmd + minJSONStringBytes(rec.Mode) + minJSONStringBytes(rec.RawLogPath)
+}
+
+// Count escapes required by JSON, excluding the encoder's optional HTML escapes.
+func minJSONStringBytes(s string) int {
+	n := len(s)
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n++
+		default:
+			if s[i] < 0x20 {
+				n += 5
+			}
+		}
+	}
+	return n
 }
 
 func historyScanner(r io.Reader) *bufio.Scanner {
@@ -128,6 +144,22 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		encoded.Reset()
 		if err := encodeTrackingRecord(encoder, rec); err != nil {
 			return err
+		}
+		if encoded.Len() > maxNewRecordBytes && limit > maxNewRecordBytes {
+			// Flattening quoted arguments can expose additional whitespace.
+			if next := gradle.SanitizeTrackingLine(rec.Command); next != rec.Command {
+				rec.Command = next
+				if gradle.SanitizeTrackingLine(next) != next {
+					rec.Command = gradle.SanitizeTrackingLine("<redacted legacy command>")
+				}
+				encoded.Reset()
+				if err := encodeTrackingRecord(encoder, rec); err != nil {
+					return err
+				}
+			}
+			if encoded.Len() > maxNewRecordBytes && !isValidExpandedRecord(bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), rec) {
+				return errors.New("migrated tracking record cannot be read back")
+			}
 		}
 		if encoded.Len() > limit {
 			return errors.New("encoded tracking record exceeds size limit")

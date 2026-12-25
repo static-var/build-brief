@@ -362,7 +362,12 @@ func TestHistorySkipsUntrustedOversizedLegacyLines(t *testing.T) {
 		t.Fatalf("expected 1 MiB + 1 line, got %d", len(over1MiB)+1)
 	}
 
+	escaped, err := json.Marshal(Record{Timestamp: now, ProjectPath: strings.Repeat("\t", 600*1024), Command: "v2:gradle test"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	content := strings.Join([]string{
+		string(escaped),
 		string(unmigrated2MiB),
 		expanding2MiB,
 		string(forged2MiB),
@@ -488,5 +493,27 @@ func TestRecordRunConcurrentAndPermissions(t *testing.T) {
 	}
 	if report.Summary.TotalCommands != 9 {
 		t.Fatalf("expected 9 total commands, got %d", report.Summary.TotalCommands)
+	}
+}
+
+func TestExpandedHistoryRetainsQuotedTestFilter(t *testing.T) {
+	setTrackingEnv(t)
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	line := fmt.Sprintf(`{"timestamp":%q,"project_path":"%s","command":"gradle --tests 'Some  Test'","saved_tokens":33}`, now.Format(time.RFC3339Nano), strings.Repeat("<", 200*1024))
+	if err := os.WriteFile(path, []byte(line+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := RecordRun(Record{Timestamp: now, Command: "gradle check"}); err != nil {
+			t.Fatal(err)
+		}
+		report, err := LoadReport("", false)
+		if err != nil || report.Summary.TotalCommands != i+2 || report.Summary.TotalSaved != 33 {
+			t.Fatalf("legacy row lost after write %d: %+v, %v", i+1, report.Summary, err)
+		}
 	}
 }
