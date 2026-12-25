@@ -11,6 +11,21 @@ import (
 	"time"
 )
 
+func TestNormalizeFrameworkHintUsesOriginalPathBoundaries(t *testing.T) {
+	for _, root := range []string{
+		"./build/İ/Foo.framework",
+		"./K/Bar.XCFramework",
+		"/bad/\xff\xfe/Baz.framework",
+		"/abc/Thing.frameworK",
+	} {
+		for _, suffix := range []string{"", "/Info.plist", `\Foo.framework\Info.plist`} {
+			if got := NormalizeHint(root + suffix); got != root {
+				t.Errorf("NormalizeHint(%q) = %q, want %q", root+suffix, got, root)
+			}
+		}
+	}
+}
+
 func TestMergeScanMetadataPreservesGeneratedErrorsAndIncompleteness(t *testing.T) {
 	merged := MergeScanMetadata(
 		ScanMetadata{Discovered: 2, Reported: 1, Skipped: 1, Errors: []string{"generated: permission denied"}, ErrorCount: 1, ErrorBytes: int64(len("generated: permission denied")), SnapshotTruncated: true, Truncated: true},

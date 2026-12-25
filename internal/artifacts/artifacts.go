@@ -1324,19 +1324,17 @@ func normalizeArtifactHint(hint string) string {
 }
 
 func trimDirectoryArtifactSuffix(hint string) string {
-	lower := strings.ToLower(hint)
-	for _, ext := range []string{".xcframework", ".framework"} {
-		index := strings.Index(lower, ext)
-		if index < 0 {
-			continue
-		}
-		end := index + len(ext)
-		if end == len(hint) {
-			return hint
-		}
-		next := hint[end]
-		if next == '/' || next == '\\' {
-			return hint[:end]
+	// Measure boundaries in the original path. Unicode case conversion can change its byte length.
+	dot := -1
+	for i := 0; i < len(hint); i++ {
+		switch hint[i] {
+		case '.':
+			dot = i
+		case '/', '\\':
+			if dot >= 0 && (strings.EqualFold(hint[dot:i], ".framework") || strings.EqualFold(hint[dot:i], ".xcframework")) {
+				return hint[:i]
+			}
+			dot = -1
 		}
 	}
 	return hint
