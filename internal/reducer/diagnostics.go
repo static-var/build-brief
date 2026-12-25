@@ -27,7 +27,7 @@ func newDiagnosticEvidence() diagnosticEvidence {
 }
 
 func (e diagnosticEvidence) collect(line, lower string) {
-	if isDependencyCoordinateNotFound(line, lower) {
+	if isDependencyCoordinateNotFound(lower) {
 		e.add("dependency_resolution_failure", line)
 	}
 	for matched := diagnosticNeedles.match(lower); matched != 0; matched &= matched - 1 {
@@ -36,7 +36,8 @@ func (e diagnosticEvidence) collect(line, lower string) {
 }
 
 // needleIndex finds the rules whose needles occur in a line in one pass. Most
-// positions are rejected by their first two bytes alone.
+// positions are rejected by their first two bytes alone. It holds at most 64
+// rules, and every needle needs two or more bytes.
 type needleIndex struct {
 	second  [256]uint32 // by first byte: set of second bytes, modulo 32
 	byFirst [256][]indexedNeedle
@@ -297,11 +298,11 @@ func matchingEvidence(lines []string, needles []string) []string {
 	return evidence
 }
 
-func isDependencyCoordinateNotFound(line, lower string) bool {
-	if !strings.Contains(lower, "could not find ") || strings.Contains(lower, "could not find method ") {
+func isDependencyCoordinateNotFound(lower string) bool {
+	_, tail, found := strings.Cut(lower, "could not find ")
+	if !found || strings.Contains(lower, "could not find method ") {
 		return false
 	}
-	tail := strings.TrimSpace(line[strings.Index(lower, "could not find ")+len("could not find "):])
 	return strings.Count(tail, ":") >= 2
 }
 

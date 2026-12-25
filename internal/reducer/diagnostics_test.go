@@ -241,3 +241,33 @@ func TestDoesNotClassifyGradleDSLMissingMethodAsDependencyResolution(t *testing.
 		t.Fatalf("did not expect dependency diagnostic in %+v", summary.Diagnostics)
 	}
 }
+
+func TestDiagnoseMissingDependencyAfterWidthChangingPrefix(t *testing.T) {
+	for _, prefix := range []string{"\xff\xff\xff", "\u0130\u0130\u0130", "\u212a\u212a\u212a"} {
+		for _, coordinate := range []string{"a:b:1", "com.example:telemetry-client:9.9.9"} {
+			summary := reduceDiagnosticLog(t, []string{prefix + "Could not find " + coordinate, "BUILD FAILED in 1s"})
+			requireDiagnostic(t, summary, "dependency_resolution_failure")
+		}
+		summary := reduceDiagnosticLog(t, []string{prefix + "Could not find x", "BUILD FAILED in 1s"})
+		if hasDiagnostic(summary, "dependency_resolution_failure") {
+			t.Fatalf("prefix %q: unexpected dependency diagnostic", prefix)
+		}
+	}
+}
+
+func TestDiagnosticRulesFitNeedleIndex(t *testing.T) {
+	if len(diagnosticRules) > 64 {
+		t.Fatalf("needleIndex holds 64 rules, got %d", len(diagnosticRules))
+	}
+	for i, rule := range diagnosticRules {
+		for _, needle := range rule.Needles {
+			if len(needle) < 2 || needle != strings.ToLower(needle) {
+				t.Errorf("%s: needle %q must be lower case and at least two bytes", rule.ID, needle)
+				continue
+			}
+			if diagnosticNeedles.match("prefix "+needle+" suffix")&(1<<i) == 0 {
+				t.Errorf("%s: needle %q is not matched", rule.ID, needle)
+			}
+		}
+	}
+}
