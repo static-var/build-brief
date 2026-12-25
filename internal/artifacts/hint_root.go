@@ -45,6 +45,22 @@ func (c *artifactCollector) closeHints() {
 	}
 }
 
+// The walk uses the project name. Hints use the pinned project. Never
+// publish their combined results after a checkout replacement.
+func (c *artifactCollector) finishScan() ScanMetadata {
+	if c.hintRoot != nil {
+		pinned, pinErr := c.hintRoot.Stat(".")
+		current, err := os.Stat(c.hintRoot.Name())
+		if pinErr != nil || err != nil || !os.SameFile(pinned, current) {
+			c.rootChanged = true
+			c.artifacts = nil
+			c.metadata = ScanMetadata{Truncated: true}
+			c.addError(c.projectDir, errors.New("project directory changed during artifact discovery"))
+		}
+	}
+	return c.finish()
+}
+
 func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	root := c.hintRoot
 	if root == nil {
@@ -117,5 +133,5 @@ func (c *artifactCollector) sameHintFile(path string, info fs.FileInfo) bool {
 		return false
 	}
 	defer hint.close()
-	return os.SameFile(hint.info, info)
+	return fsutil.SameFile(hint.info, info)
 }
