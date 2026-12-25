@@ -72,6 +72,22 @@ func (c *artifactCollector) bindBuildLink(buildDir string) func() {
 	}
 }
 
+// Ignore repeated separators and dots when comparing an absolute build
+// link to the checkout. Only the filesystem can resolve a parent step.
+func absoluteBuildPath(target string) string {
+	sep := string(filepath.Separator)
+	target = filepath.FromSlash(target)
+	volume := filepath.VolumeName(target)
+	parts := strings.Split(target[len(volume):], sep)
+	kept := parts[:0]
+	for _, part := range parts {
+		if part != "" && part != "." {
+			kept = append(kept, part)
+		}
+	}
+	return volume + sep + strings.Join(kept, sep)
+}
+
 // Resolve the link text once. The build link itself can change mid-scan.
 func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
 	project := c.hintRoot
@@ -79,7 +95,7 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 	sep := string(filepath.Separator)
 	name := target
 	if filepath.IsAbs(target) {
-		// Keep parent steps intact until the kernel has followed any links.
+		target = absoluteBuildPath(target)
 		for _, checkout := range []string{project.Name(), c.hintAlias} {
 			if checkout == "" {
 				continue
@@ -89,7 +105,7 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 				continue
 			}
 			prefix := target[:len(base)]
-			if prefix != base && (filepath.Separator != '\\' || !strings.EqualFold(prefix, base)) {
+			if prefix != base && (filepath.Separator != '\\' || !strings.EqualFold(prefix, base) || !matchesRoot(project, prefix)) {
 				continue
 			}
 			name = "." + target[len(base):]
@@ -118,6 +134,12 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 		return nil, fs.ErrPermission
 	}
 	link := &linkedBuildRoot{root: dir}
+	// An output may point back through the original build link.
+	for _, checkout := range []string{project.Name(), c.hintAlias} {
+		if checkout != "" {
+			link.aliases = append(link.aliases, filepath.Join(checkout, rel))
+		}
+	}
 	// Only the explicit build link can select a separate output volume.
 	// Record its verified names before processing any output aliases.
 	real, _ := filepath.EvalSymlinks(target)
