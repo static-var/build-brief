@@ -62,6 +62,7 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	project := t.TempDir()
 	hidden := filepath.Join(project, "app/build/XCFrameworks/Kit.xcframework/hidden")
 	writeFile(t, filepath.Join(hidden, "Info.plist"), "contents")
+	readable := Capture(project)
 	if err := os.Chmod(hidden, 0); err != nil {
 		t.Skip(err)
 	}
@@ -69,13 +70,17 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	if _, err := os.ReadDir(hidden); err == nil {
 		t.Skip("process can still read the directory")
 	}
+	started := time.Now().Add(time.Hour)
+	lost := FindGeneratedWithMetadata(project, started, readable, nil)
+	if lost.Metadata.ErrorCount != 1 || len(lost.Artifacts) != 0 {
+		t.Errorf("a partial read must not turn the bundle into a new artifact: %+v", lost)
+	}
 	const kit = "app/build/XCFrameworks/Kit.xcframework"
 	for i := range maxArtifactsReported + 1 {
 		writeFile(t, filepath.Join(project, "app/build/XCFrameworks", fmt.Sprintf("lib-%02d.jar", i)), "jar")
 	}
 	hints := []string{kit, "app/build/XCFrameworks/lib-20.jar"}
 	before := Capture(project)
-	started := time.Now().Add(time.Hour)
 	generated := FindGeneratedWithMetadata(project, started, before, hints)
 	available := FindAvailableWithMetadata(project, hints)
 	if got := available.Metadata.Discovered; got != maxArtifactsReported+2 {
@@ -92,6 +97,12 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	after := FindGeneratedWithMetadata(project, started, before, hints)
 	if !after.Metadata.SnapshotTruncated || len(after.Artifacts) != 0 {
 		t.Errorf("a partial snapshot must not report an unchanged framework as new: %+v", after)
+	}
+	const jar = "app/build/libs/copied.jar"
+	writeFile(t, filepath.Join(project, jar), "jar")
+	copied := FindGeneratedWithMetadata(project, started, before, hints)
+	if len(copied.Artifacts) != 1 || copied.Artifacts[0].Path != jar {
+		t.Errorf("a partial bundle must not hide a new JAR with an old timestamp: %+v", copied)
 	}
 }
 

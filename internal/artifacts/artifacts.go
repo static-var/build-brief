@@ -293,6 +293,7 @@ func scanPathVariants(projectDir string) []string {
 }
 
 type SnapshotEntryMetadata struct {
+	partial    bool
 	Discovered int
 	Retained   int
 	Truncated  bool
@@ -305,7 +306,7 @@ type SnapshotMetadata struct {
 }
 
 func (m SnapshotMetadata) Truncated() bool {
-	return m.ArtifactEntries.Truncated || m.ClassEntries.Truncated || m.CodegenEntries.Truncated
+	return m.ArtifactEntries.Truncated || m.ArtifactEntries.partial || m.ClassEntries.Truncated || m.CodegenEntries.Truncated
 }
 
 type Snapshot struct {
@@ -317,6 +318,7 @@ type Snapshot struct {
 }
 
 type SnapshotEntry struct {
+	partial         bool
 	ModTimeUnixNano int64  `json:"-"`
 	SizeBytes       int64  `json:"-"`
 	Kind            string `json:"-"`
@@ -953,29 +955,20 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 		if walkErr != nil {
 			return nil
 		}
-		if entry.IsDir() {
-			incomplete := false
-			artifact, state, ok := buildArtifact(path, entry, projectDir, func(string, error) {
-				incomplete = true
-				retainer.metadata.Truncated = true
-			})
-			if ok {
-				if !incomplete {
-					retainer.retain(artifact.Path, state)
-				}
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-
 		artifact, state, ok := buildArtifact(path, entry, projectDir, nil)
 		if !ok {
 			return nil
 		}
+		if state.partial {
+			retainer.metadata.partial = true
+		}
 		retainer.retain(artifact.Path, state)
+		if entry.IsDir() {
+			return filepath.SkipDir
+		}
 		return nil
 	})
 }
@@ -1174,10 +1167,21 @@ func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string
 	}, true
 }
 
+func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
+	// A partial byte count cannot establish a change in a bundle.
+	if current.partial {
+		return false
+	}
+	if before.partial {
+		return modifiedSince(current.ModTimeUnixNano, threshold)
+	}
+	return before != current
+}
+
 func shouldReportState(path string, current SnapshotEntry, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry) bool {
 	if useSnapshot {
 		if before, ok := beforeEntries[path]; ok {
-			return before != current
+			return snapshotChanged(before, current, threshold)
 		}
 		if !snapshotTruncated {
 			return true
@@ -1192,7 +1196,7 @@ func shouldReportState(path string, current SnapshotEntry, threshold time.Time, 
 func shouldReportHintState(path string, current SnapshotEntry, threshold time.Time, snapshot Snapshot) bool {
 	if snapshot.Captured {
 		if before, ok := snapshot.ArtifactEntries[path]; ok {
-			return before != current
+			return snapshotChanged(before, current, threshold)
 		}
 	}
 	return modifiedSince(current.ModTimeUnixNano, threshold)
@@ -1420,6 +1424,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, reportError fun
 	}
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			summary.partial = true
 			if reportError != nil {
 				reportError(path, walkErr)
 			}
@@ -1430,6 +1435,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, reportError fun
 		}
 		info, err := entry.Info()
 		if err != nil {
+			summary.partial = true
 			if reportError != nil {
 				reportError(path, err)
 			}
