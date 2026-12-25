@@ -3,6 +3,7 @@ package artifacts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,9 +20,13 @@ func TestFallbackKeepsOriginalCheckout(t *testing.T) {
 			}
 			scope := []string{"app"}
 			c.available = c.fallbackCollector(scope)
-			result := GeneratedResult{ClassCount: 3, CodegenCount: 1}
+			result := GeneratedResult{ClassCount: 3, CodegenCount: 1, Metadata: ScanMetadata{
+				SnapshotTruncated: true, HintsTruncated: true, Truncated: true,
+			}}
 			if mode == "scoped retry" {
 				result.Metadata.ErrorCount = 1
+				result.Metadata.Errors = []string{"earlier build error"}
+				result.Metadata.ErrorBytes = int64(len(result.Metadata.Errors[0]))
 			}
 			if err := os.Rename(project, project+"-old"); err != nil {
 				t.Skip(err)
@@ -31,6 +36,23 @@ func TestFallbackKeepsOriginalCheckout(t *testing.T) {
 			if len(got.Artifacts) != 0 || got.Metadata.ErrorCount == 0 || !got.Metadata.Truncated || got.ClassCount != 0 || got.CodegenCount != 0 {
 				t.Fatalf("returned results after a checkout change: %+v", got)
 			}
+			meta := got.Metadata
+			if !meta.SnapshotTruncated || !meta.HintsTruncated || meta.Discovered != 0 || meta.Reported != 0 || meta.Skipped != 0 {
+				t.Errorf("lost diagnostics or retained artifact totals: %+v", meta)
+			}
+			if mode == "scoped retry" && (meta.ErrorCount < 2 || len(meta.Errors) < 2 || meta.Errors[0] != "earlier build error" || !strings.Contains(meta.Errors[len(meta.Errors)-1], "project directory changed")) {
+				t.Errorf("lost or reordered scan errors: %+v", meta)
+			}
 		})
+	}
+}
+
+func TestRejectedUnscopedRetryKeepsEveryDiagnostic(t *testing.T) {
+	generated := ScanMetadata{HintsTruncated: true, ErrorCount: 1, Errors: []string{"first"}}
+	scoped := ScanMetadata{SnapshotTruncated: true, Discovered: 3, Reported: 2, Skipped: 1, ErrorCount: 1, Errors: []string{"second"}}
+	retry := ScanMetadata{Truncated: true, ErrorCount: 1, Errors: []string{"changed"}}
+	got := rejectedFallback(generated, scoped, retry).Metadata
+	if strings.Join(got.Errors, ",") != "first,second,changed" || got.ErrorCount != 3 || got.ErrorBytes != 18 || !got.HintsTruncated || !got.SnapshotTruncated || !got.Truncated || got.Discovered != 0 || got.Reported != 0 || got.Skipped != 0 {
+		t.Fatalf("unexpected retry metadata: %+v", got)
 	}
 }

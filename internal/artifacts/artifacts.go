@@ -533,14 +533,14 @@ func (c *artifactCollector) withAvailable(result GeneratedResult, hints, project
 		available = findAvailable(c.projectDir, hints, scoped)
 	}
 	if scoped.rootChanged {
-		return GeneratedResult{Metadata: available.Metadata}
+		return rejectedFallback(result.Metadata, available.Metadata)
 	}
 	// Gradle can remap a project path. An unscoped match is safe only if unique and complete.
 	if len(projectPrefixes) > 0 && len(available.Artifacts) == 0 {
 		all := c.fallbackCollector(nil)
 		unscoped := findAvailable(c.projectDir, hints, all)
 		if all.rootChanged {
-			return GeneratedResult{Metadata: unscoped.Metadata}
+			return rejectedFallback(result.Metadata, available.Metadata, unscoped.Metadata)
 		}
 		if unscoped.Metadata.Discovered == 1 && len(unscoped.Artifacts) == 1 && !unscoped.Metadata.Truncated && unscoped.Metadata.ErrorCount == 0 {
 			available = unscoped
@@ -549,6 +549,16 @@ func (c *artifactCollector) withAvailable(result GeneratedResult, hints, project
 	result.Artifacts = available.Artifacts
 	result.Metadata = MergeScanMetadata(result.Metadata, available.Metadata)
 	return result
+}
+
+// A checkout change invalidates output counts, but earlier diagnostics
+// still describe what happened during the scan.
+func rejectedFallback(metadata ScanMetadata, retries ...ScanMetadata) GeneratedResult {
+	for _, retry := range retries {
+		metadata = MergeScanMetadata(metadata, retry)
+	}
+	metadata.Discovered, metadata.Reported, metadata.Skipped = 0, 0, 0
+	return GeneratedResult{Metadata: metadata}
 }
 
 func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string, collector *artifactCollector) GeneratedResult {
