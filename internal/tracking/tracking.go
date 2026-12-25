@@ -117,10 +117,12 @@ func EstimateReaderTokens(r io.Reader) (int, error) {
 	for {
 		// Keep a partial UTF-8 sequence for the next read.
 		tail, err := reader.Peek(utf8.UTFMax)
-		if err == io.EOF {
-			return (count + utf8.RuneCount(tail) + 3) / 4, nil
-		}
 		if err != nil {
+			count += utf8.RuneCount(tail)
+			reader.Discard(len(tail))
+			if err == io.EOF {
+				return (count + 3) / 4, nil
+			}
 			return 0, err
 		}
 		data, _ := reader.Peek(reader.Buffered())

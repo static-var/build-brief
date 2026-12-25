@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -22,9 +23,16 @@ func TestEstimateReaderTokensAtReadBoundaries(t *testing.T) {
 		}
 	}
 	readErr := errors.New("read failed")
-	reader := io.MultiReader(strings.NewReader(data), iotest.ErrReader(readErr))
+	reader := bufio.NewReaderSize(io.MultiReader(strings.NewReader(data), iotest.ErrReader(readErr)), 64*1024)
 	if n, err := EstimateReaderTokens(reader); n != 0 || !errors.Is(err, readErr) {
 		t.Fatalf("expected read error without a partial count, got %d, %v", n, err)
+	}
+	if reader.Buffered() != 0 {
+		t.Fatalf("left %d bytes buffered after read error", reader.Buffered())
+	}
+	reader.Reset(strings.NewReader("abc"))
+	if n, err := EstimateReaderTokens(reader); err != nil || n != 1 || reader.Buffered() != 0 {
+		t.Fatalf("short input: got %d, %v, %d bytes left", n, err, reader.Buffered())
 	}
 }
 
