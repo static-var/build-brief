@@ -55,19 +55,27 @@ func ResolveProject(path string) (Project, error) {
 		if err != nil {
 			return Project{}, err
 		}
-		path = wd + "/" + path
+		if path == "" {
+			path = wd
+		} else {
+			path = wd + "/" + path
+		}
 	}
 	clean := filepath.Clean(path)
+	project := Project{Dir: clean}
+	if path == clean {
+		return project, nil
+	}
+	// An absolute JUnit link can use the original path even when the
+	// cleaned path also identifies the checkout.
+	project.Aliases = []string{path}
 	if !strings.Contains(path, "/../") && !strings.HasSuffix(path, "/..") {
-		return Project{Dir: clean}, nil
+		return project, nil
 	}
 	actual, err := os.Stat(path)
 	if err != nil {
 		return Project{}, err
 	}
-	// An absolute JUnit link can use the original path even when the
-	// cleaned path also identifies the checkout.
-	project := Project{Dir: clean, Aliases: []string{path}}
 	named, err := os.Lstat(clean)
 	if err == nil && named.IsDir() && os.SameFile(actual, named) {
 		return project, nil
