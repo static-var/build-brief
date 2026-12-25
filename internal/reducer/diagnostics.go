@@ -1,6 +1,9 @@
 package reducer
 
-import "strings"
+import (
+	"math/bits"
+	"strings"
+)
 
 const maxDiagnosticEvidence = 3
 
@@ -27,11 +30,50 @@ func (e diagnosticEvidence) collect(line, lower string) {
 	if isDependencyCoordinateNotFound(line, lower) {
 		e.add("dependency_resolution_failure", line)
 	}
-	for _, rule := range diagnosticRules {
-		if matchesAny(lower, rule.Needles) {
-			e.add(rule.ID, line)
+	for matched := diagnosticNeedles.match(lower); matched != 0; matched &= matched - 1 {
+		e.add(diagnosticRules[bits.TrailingZeros64(matched)].ID, line)
+	}
+}
+
+// needleIndex finds the rules whose needles occur in a line in one pass. Most
+// positions are rejected by their first two bytes alone.
+type needleIndex struct {
+	second  [256]uint32 // by first byte: set of second bytes, modulo 32
+	byFirst [256][]indexedNeedle
+}
+
+type indexedNeedle struct {
+	text string
+	rule uint64 // bit of the rule's position in diagnosticRules
+}
+
+var diagnosticNeedles = newNeedleIndex(diagnosticRules)
+
+func newNeedleIndex(rules []diagnosticRule) *needleIndex {
+	index := &needleIndex{}
+	for i, rule := range rules {
+		for _, needle := range rule.Needles {
+			first := needle[0]
+			index.second[first] |= 1 << (needle[1] % 32)
+			index.byFirst[first] = append(index.byFirst[first], indexedNeedle{text: needle, rule: 1 << i})
 		}
 	}
+	return index
+}
+
+func (index *needleIndex) match(lower string) uint64 {
+	var matched uint64
+	for i := 0; i+1 < len(lower); i++ {
+		if index.second[lower[i]]&(1<<(lower[i+1]%32)) == 0 {
+			continue
+		}
+		for _, needle := range index.byFirst[lower[i]] {
+			if matched&needle.rule == 0 && strings.HasPrefix(lower[i:], needle.text) {
+				matched |= needle.rule
+			}
+		}
+	}
+	return matched
 }
 
 func (e diagnosticEvidence) add(id, line string) {
@@ -261,15 +303,6 @@ func isDependencyCoordinateNotFound(line, lower string) bool {
 	}
 	tail := strings.TrimSpace(line[strings.Index(lower, "could not find ")+len("could not find "):])
 	return strings.Count(tail, ":") >= 2
-}
-
-func matchesAny(lower string, needles []string) bool {
-	for _, needle := range needles {
-		if strings.Contains(lower, needle) {
-			return true
-		}
-	}
-	return false
 }
 
 func containsString(items []string, want string) bool {
