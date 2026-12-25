@@ -328,7 +328,12 @@ func finalizeRawLogFile(path string) (string, error) {
 }
 
 func pruneProjectRawLogs(logDir, projectDir, keepPath string) error {
-	entries, err := os.ReadDir(logDir)
+	dir, err := os.Open(logDir)
+	if err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	_ = dir.Close()
 	if err != nil {
 		return err
 	}
@@ -339,7 +344,7 @@ func pruneProjectRawLogs(logDir, projectDir, keepPath string) error {
 		modTime time.Time
 	}
 
-	candidates := make([]candidate, 0, len(entries))
+	candidates := make([]candidate, 0, min(len(entries), maxProjectRawLogs+1))
 	currentIncluded := false
 	for _, entry := range entries {
 		name := entry.Name()
