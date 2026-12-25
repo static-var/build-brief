@@ -34,6 +34,11 @@ func TestStandardRootTreatsFrameworkAsOneArtifact(t *testing.T) {
 func TestFrameworkHintParentSteps(t *testing.T) {
 	const wrapper = "custom-output/Wrapper.framework"
 	const kit = wrapper + "/Kit.xcframework"
+	for _, bundle := range []string{wrapper, kit} {
+		if got := NormalizeHint(bundle + ".."); got != bundle {
+			t.Errorf("expected trailing punctuation to be removed, got %q", got)
+		}
+	}
 	for _, suffix := range []string{"/..", "/..;", `\..`} {
 		if got := NormalizeHint(wrapper + suffix); got != "" {
 			t.Errorf("expected no bundle for %q, got %q", wrapper+suffix, got)
@@ -81,6 +86,16 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 		t.Errorf("a partial read must not turn the bundle into a new artifact: %+v", lost)
 	}
 	const kit = "app/build/XCFrameworks/Kit.xcframework"
+	visible := filepath.Join(project, kit, "output")
+	writeFile(t, visible, "rebuilt")
+	changed := time.Now().Add(time.Minute)
+	if err := os.Chtimes(visible, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := FindGeneratedWithMetadata(project, changed, readable, nil)
+	if rebuilt.Metadata.ErrorCount != 1 || len(rebuilt.Artifacts) != 1 || rebuilt.Artifacts[0].Path != kit {
+		t.Errorf("expected rebuilt framework and read error, got %+v", rebuilt)
+	}
 	for i := range maxArtifactsReported + 1 {
 		writeFile(t, filepath.Join(project, "app/build/XCFrameworks", fmt.Sprintf("lib-%02d.jar", i)), "jar")
 	}
@@ -130,6 +145,9 @@ func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
 	}
 	blocked := filepath.Join(project, root, "unreadable")
 	writeFile(t, filepath.Join(blocked, "ignored"), "contents")
+	const hiddenWrapper = root + "unreadable/Hidden.framework"
+	const hiddenKit = hiddenWrapper + "/Kit.xcframework"
+	writeFile(t, filepath.Join(project, hiddenKit, "Info.plist"), "hidden kit")
 	before := Capture(project)
 	const recovered = root + "unreadable/recovered.jar"
 	writeFile(t, filepath.Join(project, recovered), "recovered")
@@ -140,9 +158,9 @@ func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
 	if _, err := os.ReadDir(blocked); err == nil {
 		t.Skip("process can still read the directory")
 	}
-	hints := []string{nested, root + "lib-20.jar", recovered}
+	hints := []string{nested, root + "lib-20.jar", recovered, hiddenKit, hiddenWrapper}
 	available := FindAvailableWithMetadata(project, hints)
-	if available.Metadata.ErrorCount != 1 || available.Metadata.Discovered != maxArtifactsReported+3 {
+	if available.Metadata.ErrorCount != 1 || available.Metadata.Discovered != maxArtifactsReported+4 || !containsArtifact(available.Artifacts, "FRAMEWORK", hiddenWrapper) {
 		t.Errorf("expected a single discovery per output and one read error: %+v", available.Metadata)
 	}
 	generated := FindGeneratedWithMetadata(project, time.Time{}, before, hints)
