@@ -504,25 +504,11 @@ func Capture(projectDir string) Snapshot {
 		CodegenEntries:  make(map[string]SnapshotEntry),
 	}
 	window := newCaptureWindow(projectDir, &snapshot)
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			window.submit(buildDir)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		window.submit(path)
 	})
 	window.finish()
 
@@ -576,26 +562,12 @@ func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 	codegenCount := 0
 
 	window := newScanWindow(projectDir, collector, hints, &classCount, &codegenCount)
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			window.submitWalkError(path, walkErr)
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			window.submitWalkError(path, err)
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			window.submitGenerated(buildDir, threshold, snapshot)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		window.submitGenerated(path, threshold, snapshot)
 	})
 	window.finish()
 
@@ -627,26 +599,12 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 	collector.metadata.Truncated = hintsTruncated
 
 	window := newScanWindow(projectDir, collector, hints, nil, nil)
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			window.submitWalkError(path, walkErr)
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			window.submitWalkError(path, err)
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			window.submitAvailable(buildDir)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		window.submitAvailable(path)
 	})
 	window.finish()
 
@@ -986,23 +944,6 @@ func ShouldSkipDir(entry fs.DirEntry) bool {
 	default:
 		return false
 	}
-}
-
-func buildDirPath(path string, entry fs.DirEntry) (string, bool, bool) {
-	if entry.Name() != "build" {
-		return "", false, false
-	}
-	if entry.IsDir() {
-		return path, true, true
-	}
-	if entry.Type()&fs.ModeSymlink == 0 {
-		return "", false, false
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		return "", false, false
-	}
-	return path, true, false
 }
 
 func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *snapshotEntryRetainer) {
