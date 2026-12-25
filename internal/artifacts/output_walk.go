@@ -33,7 +33,7 @@ func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.F
 			return
 		}
 		defer dir.close()
-		fsutil.WalkConfinedFiles(dir.root, ".", visit)
+		fsutil.WalkOutputDirectory(dir.root, dir.file, visit)
 		return
 	}
 	root, rel, err := c.outputPath(path)
@@ -42,9 +42,13 @@ func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.F
 	}
 }
 
+func missingOutput(err error) bool {
+	return os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR)
+}
+
 func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error) {
 	root, rel, err := c.artifactLocation(path)
-	if os.IsNotExist(err) {
+	if missingOutput(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -54,7 +58,7 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 		return openSearchOutput(c.linkedBuild.search, rel)
 	}
 	rel, info, err := c.statRootedOutput(root, rel)
-	if os.IsNotExist(err) || err == nil && !info.IsDir() {
+	if missingOutput(err) || err == nil && !info.IsDir() {
 		return nil, nil
 	}
 	var dir *os.Root
@@ -63,12 +67,12 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 		// output directory itself must still be a real directory.
 		if c.linkedBuild == nil {
 			_, parent, resolveErr := c.resolveOutputDir(filepath.Dir(rel))
-			if os.IsNotExist(resolveErr) || errors.Is(resolveErr, syscall.ENOTDIR) {
+			if missingOutput(resolveErr) {
 				return nil, nil
 			}
-			if os.IsPermission(resolveErr) && filepath.Base(filepath.Dir(rel)) == "outputs" {
-				// Without a search handle, opening a verified child can
-				// still distinguish an absent directory from an alias.
+			prefix := filepath.Base(filepath.Dir(rel))
+			if os.IsPermission(resolveErr) && (prefix == "outputs" || prefix == "tmp") {
+				// Use a verified child handle when the parent is search-only.
 				build := filepath.Dir(filepath.Dir(rel))
 				expected, err := root.Lstat(build)
 				if err != nil {
@@ -79,7 +83,7 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 					return nil, err
 				}
 				defer search.Close()
-				return openSearchOutput(search, filepath.Join("outputs", filepath.Base(rel)))
+				return openSearchOutput(search, filepath.Join(prefix, filepath.Base(rel)))
 			}
 			if resolveErr != nil {
 				return nil, resolveErr

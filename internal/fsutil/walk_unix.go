@@ -111,3 +111,14 @@ func openChildDirWithAccess(parent *os.File, name string, access int) (*os.File,
 	}
 	return os.NewFile(uintptr(fd), name), nil
 }
+
+// WalkOutputDirectory borrows a rooted directory or an open search result.
+func WalkOutputDirectory(root *os.Root, file *os.File, visit func(string, os.FileInfo)) {
+	if file == nil {
+		WalkConfinedFiles(root, ".", visit)
+		return
+	}
+	if dir, err := openChildDir(file, "."); err == nil {
+		walkOpenedFiles(dir, visit)
+	}
+}
