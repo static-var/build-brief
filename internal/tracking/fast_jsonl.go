@@ -19,7 +19,10 @@ import (
 )
 
 const (
-	maxHistoryLineBytes  = 1 << 20 // includes the trailing newline
+	maxNewRecordBytes = 1 << 20 // includes the trailing newline
+	// Allow existing 1 MiB lines to grow when migrated. JSON escaping alone
+	// can turn one input byte into six, before adding missing record fields.
+	maxHistoryLineBytes  = 8 * maxNewRecordBytes
 	reclaimCheckInterval = 50 * time.Millisecond
 	initialLockBackoff   = 1 * time.Millisecond
 	initialGuardBackoff  = 200 * time.Microsecond
@@ -84,13 +87,13 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 	buffer := bufio.NewWriterSize(file, 64*1024)
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
-	writeRecord := func(rec Record) error {
+	writeRecord := func(rec Record, limit int) error {
 		encoded.Reset()
 		if err := encodeTrackingRecord(encoder, rec); err != nil {
 			return err
 		}
-		if encoded.Len() > maxHistoryLineBytes {
-			return errors.New("encoded tracking record exceeds 1 MiB")
+		if encoded.Len() > limit {
+			return errors.New("encoded tracking record exceeds size limit")
 		}
 		_, err := buffer.Write(encoded.Bytes())
 		return err
@@ -123,7 +126,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 					continue
 				}
 				rec.Command = sanitized
-				if err := writeRecord(rec); err != nil {
+				if err := writeRecord(rec, maxHistoryLineBytes); err != nil {
 					return err
 				}
 				continue
@@ -136,7 +139,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 				continue
 			}
 			rec.Command = sanitize(rec.Command)
-			if err := writeRecord(rec); err != nil {
+			if err := writeRecord(rec, maxHistoryLineBytes); err != nil {
 				return err
 			}
 		}
@@ -149,7 +152,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		}
 	}
 
-	if err := writeRecord(record); err != nil {
+	if err := writeRecord(record, maxNewRecordBytes); err != nil {
 		return err
 	}
 	if err := buffer.Flush(); err != nil {

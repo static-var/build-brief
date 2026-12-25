@@ -222,7 +222,7 @@ func TestHistoryRecoversAfterOversizedLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The tail of the oversized line looks like valid JSON on its own.
-	history := strings.Repeat("x", 2<<20) + string(line) + "\n" + string(line) + "\n"
+	history := strings.Repeat("x", 2*maxHistoryLineBytes) + string(line) + "\n" + string(line) + "\n"
 	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -245,14 +245,15 @@ func TestRecordRunRejectsOversizedEncodedLine(t *testing.T) {
 	}
 	record.RawLogPath = strings.Repeat("\\", 1<<19)
 	if err := RecordRun(record); err == nil {
-		t.Fatal("accepted a line larger than the reader limit after JSON escaping")
+		t.Fatal("accepted a line larger than the write limit after JSON escaping")
 	}
 	if report, err := LoadReport("", true); err != nil || report.Summary.TotalCommands != 1 {
 		t.Errorf("saved history changed: count %d, err %v", report.Summary.TotalCommands, err)
 	}
 }
 
-func TestRecordRunPreservesHistoryWhenMigrationExceedsLimit(t *testing.T) {
+func seedFullHistoryLine(t *testing.T, limit int) (string, Record) {
+	t.Helper()
 	setTrackingEnv(t)
 	path, err := dbPath()
 	if err != nil {
@@ -264,10 +265,28 @@ func TestRecordRunPreservesHistoryWhenMigrationExceedsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The stored line fits exactly. Adding the tracking version would overflow it.
-	record.ProjectPath = strings.Repeat("x", maxHistoryLineBytes-len(line))
+	record.ProjectPath = strings.Repeat("x", limit-len(line))
 	if err := writeRecords(path, []Record{record}); err != nil {
 		t.Fatal(err)
 	}
+	return path, record
+}
+
+func TestRecordRunMigratesFullSizeLegacyLine(t *testing.T) {
+	path, record := seedFullHistoryLine(t, maxNewRecordBytes)
+	for range 2 {
+		if err := RecordRun(Record{Timestamp: time.Now(), Command: "gradle check"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := loadRecords(path)
+	if err != nil || len(saved) != 3 || saved[0].Command != "v2:gradle test" || saved[0].ProjectPath != record.ProjectPath {
+		t.Fatalf("failed to retain and sanitize a full legacy line: count %d, err %v", len(saved), err)
+	}
+}
+
+func TestRecordRunPreservesHistoryWhenMigrationExceedsLimit(t *testing.T) {
+	path, record := seedFullHistoryLine(t, maxHistoryLineBytes)
 	if err := RecordRun(Record{Timestamp: time.Now(), Command: "gradle check"}); err == nil {
 		t.Error("expected compaction to reject the expanded record")
 	}
