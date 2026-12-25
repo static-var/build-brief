@@ -1,7 +1,9 @@
 package artifacts
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,5 +53,26 @@ func TestFrameworkHintParentSteps(t *testing.T) {
 	got := FindAvailableWithMetadata(project, hints)
 	if len(got.Artifacts) != 1 || !containsArtifact(got.Artifacts, "FRAMEWORK", wrapper) {
 		t.Fatalf("unexpected navigated hints: %+v", got)
+	}
+}
+
+func TestFrameworkReportsUnreadableContents(t *testing.T) {
+	project := t.TempDir()
+	hidden := filepath.Join(project, "app/build/XCFrameworks/Kit.xcframework/hidden")
+	writeFile(t, filepath.Join(hidden, "Info.plist"), "contents")
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0755) })
+	if _, err := os.ReadDir(hidden); err == nil {
+		t.Skip("process can still read the directory")
+	}
+	before := Capture(project)
+	generated := FindGeneratedWithMetadata(project, time.Time{}, before, nil)
+	available := FindAvailableWithMetadata(project, nil)
+	for _, scan := range []ScanMetadata{generated.Metadata, available.Metadata} {
+		if scan.ErrorCount != 1 || len(scan.Errors) != 1 || !strings.Contains(scan.Errors[0], "hidden") || strings.Contains(scan.Errors[0], project) {
+			t.Fatalf("expected an error relative to the project, got %+v", scan)
+		}
 	}
 }

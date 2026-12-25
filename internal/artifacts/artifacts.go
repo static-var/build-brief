@@ -950,7 +950,7 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 			return nil
 		}
 		if entry.IsDir() {
-			artifact, state, ok := buildArtifact(path, entry, projectDir)
+			artifact, state, ok := buildArtifact(path, entry, projectDir, nil)
 			if ok {
 				retainer.retain(artifact.Path, state)
 				return filepath.SkipDir
@@ -961,7 +961,7 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 			return nil
 		}
 
-		artifact, state, ok := buildArtifact(path, entry, projectDir)
+		artifact, state, ok := buildArtifact(path, entry, projectDir, nil)
 		if !ok {
 			return nil
 		}
@@ -982,15 +982,14 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 		return
 	}
 
-	complete := true
+	errorsBefore := collector.metadata.ErrorCount
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			complete = false
 			collector.addError(path, walkErr)
 			return nil
 		}
 		if entry.IsDir() {
-			artifact, state, ok := buildArtifact(path, entry, projectDir)
+			artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
 			if ok {
 				if shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
 					collector.add(artifact)
@@ -1004,14 +1003,14 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 			return nil
 		}
 
-		artifact, state, ok := buildArtifact(path, entry, projectDir)
+		artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
 		if !ok || !shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
 			return nil
 		}
 		collector.add(artifact)
 		return nil
 	})
-	if complete {
+	if collector.metadata.ErrorCount == errorsBefore {
 		collector.addCoverage(rootDir, hints)
 	}
 }
@@ -1078,7 +1077,7 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	}
 
 	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, state, ok := buildArtifact(resolvedPath, dirEntry, projectDir)
+	artifact, state, ok := buildArtifact(resolvedPath, dirEntry, projectDir, collector.addError)
 	if !ok {
 		return
 	}
@@ -1100,7 +1099,7 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 	}
 
 	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, _, ok := buildArtifact(resolvedPath, dirEntry, projectDir)
+	artifact, _, ok := buildArtifact(resolvedPath, dirEntry, projectDir, collector.addError)
 	if !ok {
 		return
 	}
@@ -1110,7 +1109,7 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 	collector.add(artifact)
 }
 
-func buildArtifact(path string, entry fs.DirEntry, projectDir string) (Artifact, SnapshotEntry, bool) {
+func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportError func(string, error)) (Artifact, SnapshotEntry, bool) {
 	info, err := entry.Info()
 	if err != nil {
 		return Artifact{}, SnapshotEntry{}, false
@@ -1132,7 +1131,7 @@ func buildArtifact(path string, entry fs.DirEntry, projectDir string) (Artifact,
 		Kind:            kind,
 	}
 	if entry.IsDir() {
-		state = directorySnapshot(path, info.ModTime())
+		state = directorySnapshot(path, info.ModTime(), reportError)
 		state.Kind = kind
 	}
 
@@ -1200,15 +1199,14 @@ func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCo
 		return
 	}
 
-	complete := true
+	errorsBefore := collector.metadata.ErrorCount
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			complete = false
 			collector.addError(path, walkErr)
 			return nil
 		}
 		if entry.IsDir() {
-			artifact, _, ok := buildArtifact(path, entry, projectDir)
+			artifact, _, ok := buildArtifact(path, entry, projectDir, collector.addError)
 			if ok && collector.add(artifact) {
 				return filepath.SkipDir
 			}
@@ -1218,14 +1216,14 @@ func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCo
 			return nil
 		}
 
-		artifact, _, ok := buildArtifact(path, entry, projectDir)
+		artifact, _, ok := buildArtifact(path, entry, projectDir, collector.addError)
 		if !ok {
 			return nil
 		}
 		collector.add(artifact)
 		return nil
 	})
-	if complete {
+	if collector.metadata.ErrorCount == errorsBefore {
 		collector.addCoverage(rootDir, hints)
 	}
 }
@@ -1399,16 +1397,25 @@ func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
 	return absolutePath, true
 }
 
-func directorySnapshot(rootDir string, initialModTime time.Time) SnapshotEntry {
+func directorySnapshot(rootDir string, initialModTime time.Time, reportError func(string, error)) SnapshotEntry {
 	summary := SnapshotEntry{
 		ModTimeUnixNano: initialModTime.UnixNano(),
 	}
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+		if walkErr != nil {
+			if reportError != nil {
+				reportError(path, walkErr)
+			}
+			return nil
+		}
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
+			if reportError != nil {
+				reportError(path, err)
+			}
 			return nil
 		}
 		summary.SizeBytes += info.Size()
