@@ -48,7 +48,7 @@ func (c *artifactCollector) walkGeneratedRoot(path string, hints []string, visit
 		return
 	}
 	defer dir.close()
-	walkArtifactEntries(path, c, hints, dir.walkDir, visit)
+	walkArtifactEntries(path, c, hints, dir, visit)
 }
 
 // Open class and codegen directories relative to the selected

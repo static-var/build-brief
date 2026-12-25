@@ -1087,13 +1087,13 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 		return
 	}
 
-	walkArtifactEntries(rootDir, collector, hints, filepath.WalkDir, visit)
+	walkArtifactEntries(rootDir, collector, hints, nil, visit)
 }
 
-func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, walk func(string, fs.WalkDirFunc) error, visit func(string, fs.DirEntry) error) {
+func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, dir *directHint, visit func(string, fs.DirEntry) error) {
 	collector.setCoverage(rootDir, hints, true)
 	var partialDirs []string
-	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	walkEntry := func(path string, entry fs.DirEntry, walkErr error) error {
 		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
 			partialDirs = partialDirs[:len(partialDirs)-1]
 		}
@@ -1117,25 +1117,33 @@ func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []s
 				collector.setCoverage(path, hints, true)
 			}
 		}
-		pinned, err := collector.rootedEntry(path, entry)
-		if err != nil {
-			collector.setCoverage(path, hints, false)
-			collector.addError(rootDir, err)
-			if entry.IsDir() {
-				return filepath.SkipDir
+		// The pinned walk already read file metadata from the selected directory.
+		if dir == nil || entry.IsDir() {
+			pinned, err := collector.rootedEntry(path, entry)
+			if err != nil {
+				collector.setCoverage(path, hints, false)
+				collector.addError(rootDir, err)
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-			return nil
+			if pinned != nil {
+				defer pinned.hint.close()
+				entry = pinned
+			}
 		}
-		if pinned != nil {
-			defer pinned.hint.close()
-			entry = pinned
-		}
-		err = visit(path, entry)
+		err := visit(path, entry)
 		if err == filepath.SkipDir && len(hints) > 0 && strings.EqualFold(filepath.Ext(path), ".framework") {
 			collector.keepOuterBundle(path, entry, hints)
 		}
 		return err
-	})
+	}
+	if dir != nil {
+		_ = dir.walk(rootDir, walkEntry, true)
+	} else {
+		_ = filepath.WalkDir(rootDir, walkEntry)
+	}
 }
 
 // A scoped hint can use another spelling of a directory the walk pruned.
