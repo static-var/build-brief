@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -429,30 +430,16 @@ func Capture(projectDir string) Snapshot {
 	}
 	var artifactEntries, classEntries, codegenEntries *snapshotEntryRetainer
 
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			if artifactEntries == nil {
-				artifactEntries = newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
-				classEntries = newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
-				codegenEntries = newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
-			}
-			captureBuildDir(buildDir, projectDir, artifactEntries, classEntries, codegenEntries)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
+		if artifactEntries == nil {
+			artifactEntries = newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
+			classEntries = newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
+			codegenEntries = newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
 		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		captureBuildDir(path, projectDir, artifactEntries, classEntries, codegenEntries)
 	})
 
 	return snapshot
@@ -473,26 +460,12 @@ func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot 
 	classCount := 0
 	codegenCount := 0
 
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			collector.addError(path, walkErr)
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			collector.addError(path, err)
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			scanBuildDir(buildDir, projectDir, threshold, snapshot, collector, hints, &classCount, &codegenCount)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		scanBuildDir(path, projectDir, threshold, snapshot, collector, hints, &classCount, &codegenCount)
 	})
 
 	for _, hint := range hints {
@@ -522,26 +495,12 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.Truncated = hintsTruncated
 
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			collector.addError(path, walkErr)
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			collector.addError(path, err)
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			scanAvailableBuildDir(buildDir, projectDir, collector, hints)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		scanAvailableBuildDir(path, projectDir, collector, hints)
 	})
 
 	for _, hint := range hints {
@@ -871,21 +830,51 @@ func ShouldSkipDir(entry fs.DirEntry) bool {
 	}
 }
 
-func buildDirPath(path string, entry fs.DirEntry) (string, bool, bool) {
-	if entry.Name() != "build" {
-		return "", false, false
+// Walk only directories and named build links. Ordinary source files do not
+// need a full path. Preserve lexical order and any partial directory results.
+func walkBuildDirs(projectDir string, visit func(string, error)) {
+	info, err := os.Lstat(projectDir)
+	if err != nil {
+		visit(projectDir, err)
+		return
 	}
-	if entry.IsDir() {
-		return path, true, true
+	var walk func(string, fs.DirEntry)
+	walk = func(path string, entry fs.DirEntry) {
+		if entry.Name() == "build" {
+			if entry.IsDir() {
+				visit(path, nil)
+			} else if entry.Type()&fs.ModeSymlink != 0 {
+				if target, err := os.Stat(path); err == nil && target.IsDir() {
+					visit(path, nil)
+				}
+			}
+			return
+		}
+		if !entry.IsDir() || ShouldSkipDir(entry) {
+			return
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			visit(path, err)
+			return
+		}
+		children, err := dir.ReadDir(-1)
+		dir.Close()
+		if err != nil {
+			visit(path, err)
+		}
+		dirs := children[:0]
+		for _, child := range children {
+			if child.IsDir() || child.Name() == "build" {
+				dirs = append(dirs, child)
+			}
+		}
+		slices.SortFunc(dirs, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+		for _, child := range dirs {
+			walk(filepath.Join(path, child.Name()), child)
+		}
 	}
-	if entry.Type()&fs.ModeSymlink == 0 {
-		return "", false, false
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		return "", false, false
-	}
-	return path, true, false
+	walk(projectDir, fs.FileInfoToDirEntry(info))
 }
 
 func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *snapshotEntryRetainer) {
