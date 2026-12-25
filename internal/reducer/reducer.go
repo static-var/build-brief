@@ -492,11 +492,46 @@ type junitTestSuite struct {
 }
 
 type junitTestCase struct {
-	Name      string        `xml:"name,attr"`
-	ClassName string        `xml:"classname,attr"`
-	Failure   *junitFailure `xml:"failure"`
-	Error     *junitFailure `xml:"error"`
-	Skipped   *struct{}     `xml:"skipped"`
+	Name, ClassName string
+	Failure, Error  *junitFailure
+	Skipped         bool
+}
+
+// Decode the common passing case without reflecting over every attribute.
+func (tc *junitTestCase) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	for _, attr := range start.Attr {
+		switch attr.Name.Local {
+		case "name":
+			tc.Name = attr.Value
+		case "classname":
+			tc.ClassName = attr.Value
+		}
+	}
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch child := token.(type) {
+		case xml.EndElement:
+			return nil
+		case xml.StartElement:
+			switch child.Name.Local {
+			case "failure":
+				err = d.DecodeElement(&tc.Failure, &child)
+			case "error":
+				err = d.DecodeElement(&tc.Error, &child)
+			default:
+				if child.Name.Local == "skipped" {
+					tc.Skipped = true
+				}
+				err = d.Skip()
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 type junitFailure struct {
@@ -1122,6 +1157,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 		clear(suite.TestCases)
 		suite.TestCases = suite.TestCases[:0]
 		if err := xml.Unmarshal(content, &suite); err != nil {
+			// An incomplete testcase can leave fields beyond the decoded length.
 			suite = junitTestSuite{}
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
@@ -1133,7 +1169,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			if failure == nil {
 				failure = testCase.Error
 			}
-			if failure == nil && testCase.Skipped != nil {
+			if failure == nil && testCase.Skipped {
 				metadata.SkippedTests++
 				continue
 			}
