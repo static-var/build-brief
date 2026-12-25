@@ -448,3 +448,44 @@ func TestSearchOnlyBuildCannotHideSecondOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestRegularOutputPrefixDoesNotHideRemappedJar(t *testing.T) {
+	for _, kind := range []string{"file", "link to file"} {
+		t.Run(kind, func(t *testing.T) {
+			project := t.TempDir()
+			build := filepath.Join(project, "app/build")
+			writeFile(t, filepath.Join(build, "libs/app.jar"), "jar")
+			if kind == "file" {
+				writeFile(t, filepath.Join(build, "outputs"), "file")
+			} else {
+				writeFile(t, filepath.Join(build, "plain"), "file")
+				if err := os.Symlink("plain", filepath.Join(build, "outputs")); err != nil {
+					t.Skip(err)
+				}
+			}
+			got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+			if len(got.Artifacts) != 1 || got.Artifacts[0].Path != "app/build/libs/app.jar" || got.Metadata.ErrorCount != 0 {
+				t.Fatalf("expected the only available JAR: %+v", got)
+			}
+		})
+	}
+}
+
+func TestKotlinClassesUnderSearchOnlyBuild(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "app/build")
+	writeFile(t, filepath.Join(build, "tmp/kotlin-classes/App.class"), "bytecode")
+	if err := os.Chmod(build, 0111); err != nil {
+		t.Skip(err)
+	}
+	defer os.Chmod(build, 0700)
+	if _, err := os.ReadDir(build); !os.IsPermission(err) {
+		t.Skip("requires search-only access")
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if got := c.countChangedFiles(filepath.Join(build, "tmp/kotlin-classes"), time.Time{}, false, false, nil, true); got != 1 {
+		t.Fatalf("got %d classes through a searchable build", got)
+	}
+}
