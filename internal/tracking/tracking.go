@@ -495,12 +495,20 @@ func loadRecords(path string) ([]Record, error) {
 	records := make([]Record, 0)
 	scanner := historyScanner(file)
 	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+		rawLine := scanner.Bytes()
+		var record Record
+		if len(rawLine)+1 > maxNewRecordBytes {
+			if err := json.Unmarshal(rawLine, &record); err != nil || !isValidExpandedRecord(rawLine, record) {
+				continue
+			}
+			records = append(records, record)
+			continue
+		}
+		line := bytes.TrimSpace(rawLine)
 		if len(line) == 0 {
 			continue
 		}
 
-		var record Record
 		if err := json.Unmarshal(line, &record); err != nil {
 			continue
 		}

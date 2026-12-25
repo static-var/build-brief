@@ -28,6 +28,43 @@ const (
 	initialGuardBackoff  = 200 * time.Microsecond
 )
 
+var maxMigratedRecordBytes = maxHistoryLineBytes
+
+// isValidExpandedRecord reports whether an on-disk line larger than
+// maxNewRecordBytes matches canonical sanitized writer output that could
+// have expanded from a valid <= maxNewRecordBytes record during migration.
+func isValidExpandedRecord(rawLine []byte, rec Record) bool {
+	if len(rawLine)+1 > maxHistoryLineBytes {
+		return false
+	}
+	if bytes.IndexByte(rawLine, '\r') >= 0 || len(rawLine) != len(bytes.TrimSpace(rawLine)) {
+		return false
+	}
+	if rec.Command != gradle.SanitizeTrackingLine(rec.Command) {
+		return false
+	}
+	if minPreMigrationPayloadBytes(rec) >= maxNewRecordBytes {
+		return false
+	}
+	var canonical bytes.Buffer
+	canonical.Grow(len(rawLine) + 1)
+	encoder := json.NewEncoder(&canonical)
+	if err := encoder.Encode(rec); err != nil {
+		return false
+	}
+	encoded := bytes.TrimSuffix(canonical.Bytes(), []byte("\n"))
+	return bytes.Equal(encoded, rawLine)
+}
+
+func minPreMigrationPayloadBytes(rec Record) int {
+	cmd := strings.TrimPrefix(rec.Command, "v2:")
+	minCmd := len(cmd) - 9*strings.Count(cmd, "<redacted>")
+	if minCmd < 0 {
+		minCmd = 0
+	}
+	return len(rec.ProjectPath) + minCmd + len(rec.Mode) + len(rec.RawLogPath)
+}
+
 func historyScanner(r io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), maxHistoryLineBytes)
@@ -106,7 +143,25 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		var tzOff int
 		var tzLoc *time.Location
 		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
+			rawLine := scanner.Bytes()
+			if len(rawLine)+1 > maxNewRecordBytes {
+				rec = Record{}
+				if err := json.Unmarshal(rawLine, &rec); err != nil || !isValidExpandedRecord(rawLine, rec) {
+					continue
+				}
+				if !rec.Timestamp.After(cutoff) {
+					continue
+				}
+				if _, err := buffer.Write(rawLine); err != nil {
+					return err
+				}
+				if err := buffer.WriteByte('\n'); err != nil {
+					return err
+				}
+				continue
+			}
+
+			line := bytes.TrimSpace(rawLine)
 			if len(line) == 0 {
 				continue
 			}
@@ -126,7 +181,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 					continue
 				}
 				rec.Command = sanitized
-				if err := writeRecord(rec, maxHistoryLineBytes); err != nil {
+				if err := writeRecord(rec, maxMigratedRecordBytes); err != nil {
 					return err
 				}
 				continue
@@ -139,7 +194,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 				continue
 			}
 			rec.Command = sanitize(rec.Command)
-			if err := writeRecord(rec, maxHistoryLineBytes); err != nil {
+			if err := writeRecord(rec, maxMigratedRecordBytes); err != nil {
 				return err
 			}
 		}
@@ -201,14 +256,21 @@ func loadReportStreaming(path, projectPath string, history bool) (Report, error)
 	var tzOff int
 	var tzLoc *time.Location
 	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
+		rawLine := scanner.Bytes()
 		rec = Record{}
-		if !parseCanonicalRecord(line, &rec, &tzOff, &tzLoc) {
-			if err := json.Unmarshal(line, &rec); err != nil {
+		if len(rawLine)+1 > maxNewRecordBytes {
+			if err := json.Unmarshal(rawLine, &rec); err != nil || !isValidExpandedRecord(rawLine, rec) {
 				continue
+			}
+		} else {
+			line := bytes.TrimSpace(rawLine)
+			if len(line) == 0 {
+				continue
+			}
+			if !parseCanonicalRecord(line, &rec, &tzOff, &tzLoc) {
+				if err := json.Unmarshal(line, &rec); err != nil {
+					continue
+				}
 			}
 		}
 		if cleanProject != "" {

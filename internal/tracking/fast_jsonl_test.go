@@ -275,7 +275,7 @@ func seedFullHistoryLine(t *testing.T, limit int) (string, Record) {
 func TestRecordRunMigratesFullSizeLegacyLine(t *testing.T) {
 	path, record := seedFullHistoryLine(t, maxNewRecordBytes)
 	for range 2 {
-		if err := RecordRun(Record{Timestamp: time.Now(), Command: "gradle check"}); err != nil {
+		if err := RecordRun(Record{Timestamp: time.Now(), Command: "gradle check", SavedTokens: 10}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -283,10 +283,128 @@ func TestRecordRunMigratesFullSizeLegacyLine(t *testing.T) {
 	if err != nil || len(saved) != 3 || saved[0].Command != "v2:gradle test" || saved[0].ProjectPath != record.ProjectPath {
 		t.Fatalf("failed to retain and sanitize a full legacy line: count %d, err %v", len(saved), err)
 	}
+	report, err := LoadReport("", true)
+	if err != nil || report.Summary.TotalCommands != 3 || report.Summary.TotalSaved != 20 {
+		t.Fatalf("LoadReport after full legacy migration: summary=%+v err=%v", report.Summary, err)
+	}
+}
+
+func TestRecordRunMigratesEscapingFullSizeLegacyLine(t *testing.T) {
+	setTrackingEnv(t)
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	rawProject := strings.Repeat("<", 400*1024)
+	// Hand-encoded legacy JSON with raw '<' (< 1 MiB on disk) expands to ~2.4 MiB when JSON-escaped.
+	legacyLine := fmt.Sprintf(`{"timestamp":%q,"project_path":%q,"command":"gradle test","mode":"human","success":true,"raw_tokens":100,"emitted_tokens":10,"saved_tokens":90,"savings_pct":90}`, now.Format(time.RFC3339Nano), rawProject) + "\n"
+	if len(legacyLine) > maxNewRecordBytes {
+		t.Fatalf("legacy fixture unexpectedly exceeded 1 MiB: %d", len(legacyLine))
+	}
+	if err := os.WriteFile(path, []byte(legacyLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := RecordRun(Record{Timestamp: now.Add(time.Minute), Command: "gradle check", Mode: "human", Success: true, RawTokens: 50, EmittedTokens: 5, SavedTokens: 45, SavingsPct: 90}); err != nil {
+			t.Fatalf("RecordRun with escaping legacy line failed: %v", err)
+		}
+	}
+	saved, err := loadRecords(path)
+	if err != nil || len(saved) != 3 || saved[0].Command != "v2:gradle test" || saved[0].ProjectPath != rawProject {
+		t.Fatalf("failed to retain escaped migrated record: count=%d err=%v", len(saved), err)
+	}
+	report, err := LoadReport("", true)
+	if err != nil || report.Summary.TotalCommands != 3 || report.Summary.TotalSaved != 180 {
+		t.Fatalf("LoadReport after escaped migration: summary=%+v err=%v", report.Summary, err)
+	}
+}
+
+func TestHistorySkipsUntrustedOversizedLegacyLines(t *testing.T) {
+	setTrackingEnv(t)
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+
+	valid := Record{Timestamp: now, ProjectPath: "/tmp/p", Command: "gradle test", Mode: "human", Success: true, RawTokens: 100, EmittedTokens: 10, SavedTokens: 90, SavingsPct: 90}
+	validJSON, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 2 MiB unmigrated legacy line.
+	unmigrated2MiB, err := json.Marshal(Record{Timestamp: now, ProjectPath: strings.Repeat("a", 2<<20), Command: "gradle -Psecret=1", Mode: "human", Success: true, SavedTokens: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2. 2 MiB line of raw '<' that would expand to ~12 MiB (> 8 MiB) if migrated.
+	expanding2MiB := fmt.Sprintf(`{"timestamp":%q,"project_path":"%s","command":"gradle test","mode":"human","success":true,"saved_tokens":2000}`, now.Format(time.RFC3339Nano), strings.Repeat("<", 2<<20))
+	// 3. 2 MiB forged sanitized-looking line with canonical layout but impossible decoded size.
+	forged2MiB, err := json.Marshal(Record{Timestamp: now, ProjectPath: strings.Repeat("b", 2<<20), Command: "v2:gradle test", Mode: "human", Success: true, SavedTokens: 3000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 4. Unmigrated line 1 byte past the 1 MiB exact boundary.
+	over1MiBRec := Record{Timestamp: now, Command: "gradle test", ProjectPath: "x", SavedTokens: 4000}
+	over1MiBBase, err := json.Marshal(over1MiBRec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	over1MiBRec.ProjectPath = strings.Repeat("x", maxNewRecordBytes-len(over1MiBBase)+1)
+	over1MiB, err := json.Marshal(over1MiBRec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(over1MiB)+1 != maxNewRecordBytes+1 {
+		t.Fatalf("expected 1 MiB + 1 line, got %d", len(over1MiB)+1)
+	}
+
+	content := strings.Join([]string{
+		string(unmigrated2MiB),
+		expanding2MiB,
+		string(forged2MiB),
+		string(over1MiB),
+		string(validJSON),
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Before compaction: untrusted oversized lines must be ignored by both readers.
+	if report, err := LoadReport("", true); err != nil || report.Summary.TotalCommands != 1 || report.Summary.TotalSaved != 90 {
+		t.Fatalf("LoadReport before compaction included oversized lines: summary=%+v err=%v", report.Summary, err)
+	}
+	if recs, err := loadRecords(path); err != nil || len(recs) != 1 {
+		t.Fatalf("loadRecords before compaction: count=%d err=%v", len(recs), err)
+	}
+
+	// Normal and subsequent writes must succeed and scrub oversized untrusted lines.
+	for i := range 2 {
+		if err := RecordRun(Record{Timestamp: now.Add(time.Duration(i+1) * time.Minute), ProjectPath: "/tmp/p", Command: "gradle check", Mode: "human", Success: true, RawTokens: 50, EmittedTokens: 5, SavedTokens: 45, SavingsPct: 90}); err != nil {
+			t.Fatalf("RecordRun #%d blocked by untrusted oversized line: %v", i+1, err)
+		}
+	}
+	if report, err := LoadReport("", true); err != nil || report.Summary.TotalCommands != 3 || report.Summary.TotalSaved != 180 {
+		t.Fatalf("LoadReport after compaction: summary=%+v err=%v", report.Summary, err)
+	}
+	rawAfter, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawAfter), "secret=1") {
+		t.Fatalf("untrusted oversized line secret survived compaction")
+	}
 }
 
 func TestRecordRunPreservesHistoryWhenMigrationExceedsLimit(t *testing.T) {
-	path, record := seedFullHistoryLine(t, maxHistoryLineBytes)
+	path, record := seedFullHistoryLine(t, maxNewRecordBytes)
+	prevLimit := maxMigratedRecordBytes
+	maxMigratedRecordBytes = maxNewRecordBytes
+	t.Cleanup(func() { maxMigratedRecordBytes = prevLimit })
+
 	if err := RecordRun(Record{Timestamp: time.Now(), Command: "gradle check"}); err == nil {
 		t.Error("expected compaction to reject the expanded record")
 	}
