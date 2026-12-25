@@ -297,6 +297,25 @@ func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
 	if err := os.Chmod(hidden, 0); err != nil {
 		t.Fatal(err)
 	}
+	// Add and remove a file in a readable sibling while the baseline is partial.
+	dir := filepath.Dir(visible)
+	added := filepath.Join(dir, "added")
+	writeFile(t, added, "new")
+	later := started.Add(time.Minute)
+	if err := os.Chtimes(dir, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, before, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", kit) {
+		t.Errorf("missing nested addition: %+v", got.Artifacts)
+	}
+	withAdded := Capture(project)
+	if err := os.Remove(added); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, withAdded, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", kit) {
+		t.Errorf("missing nested deletion: %+v", got.Artifacts)
+	}
+	before = Capture(project)
 	writeFile(t, visible, "v2-updated")
 	rebuiltPartial := FindGeneratedWithMetadata(project, started, before, nil)
 	if len(rebuiltPartial.Artifacts) != 1 || rebuiltPartial.Artifacts[0].Path != kit {
@@ -346,5 +365,36 @@ func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
 	bigBefore := Capture(project)
 	if got := len(bigBefore.ArtifactEntries[bigKit].bundle.members); got != maxBundleEvidenceMembers {
 		t.Fatalf("expected bounded evidence cap %d, got %d", maxBundleEvidenceMembers, got)
+	}
+}
+
+func TestRejectedAliasesDoNotClaimHints(t *testing.T) {
+	project := t.TempDir()
+	const actual = "APP/build/libs/Lib.jar"
+	const alias = "app/build/libs/lib.jar"
+	path := filepath.Join(project, actual)
+	writeFile(t, path, "old")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(project, alias)); err != nil {
+		t.Skip("requires case-insensitive lookup")
+	}
+	scoped := FindAvailableScopedWithMetadata(project, []string{actual, alias}, []string{"app"})
+	if !containsArtifact(scoped.Artifacts, "JAR", alias) {
+		t.Errorf("walk coverage suppressed in-scope alias: %+v", scoped)
+	}
+	before := Capture(project)
+	writeFile(t, path, "new and larger")
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	c := newArtifactCollector(project)
+	for _, rel := range []string{alias, actual} {
+		addHintArtifact(filepath.Join(project, rel), project, time.Now(), before, c)
+	}
+	if !containsArtifact(c.artifacts, "JAR", actual) {
+		t.Errorf("rejected alias suppressed a size change: %+v", c.artifacts)
 	}
 }

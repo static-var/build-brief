@@ -205,6 +205,13 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 		if !pathWithin(root, path) {
 			continue
 		}
+		if covered && len(c.scope) > 0 && filepath.Separator == '\\' {
+			rel, _ := filepath.Rel(root, path)
+			walked := relativeArtifactPath(c.projectDir, filepath.Join(root, rel))
+			if !c.matchesScope(Artifact{Path: walked}) {
+				continue
+			}
+		}
 		origPath := path
 		if !covered {
 			// A direct lookup must stop at the same outer bundle as the walk.
@@ -239,6 +246,9 @@ func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) boo
 	}
 	for existing, covered := range c.coveredHints {
 		if !covered || existing == path || !strings.EqualFold(existing, path) {
+			continue
+		}
+		if len(c.scope) > 0 && !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, existing)}) {
 			continue
 		}
 		if existingInfo, err := os.Lstat(existing); err == nil && os.SameFile(existingInfo, info) {
@@ -1158,10 +1168,6 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	if !collector.matchesScope(Artifact{Path: artifactPath}) {
 		return
 	}
-	if !collector.claimResolvedHint(resolvedPath, entry) {
-		return
-	}
-
 	dirEntry := fs.FileInfoToDirEntry(entry)
 	var baseline *bundleSnapshotEvidence
 	if snapshot.Captured && entry.IsDir() {
@@ -1173,10 +1179,9 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 	if !ok {
 		return
 	}
-	if !shouldReportHintState(artifact.Path, state, threshold, snapshot) {
-		return
+	if shouldReportHintState(artifact.Path, state, threshold, snapshot) && collector.claimResolvedHint(resolvedPath, entry) {
+		collector.add(artifact)
 	}
-	collector.add(artifact)
 }
 
 func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
@@ -1544,7 +1549,19 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			}
 			return nil
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+		if path == rootDir || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		var memberPath string
+		if tracked != nil || (captureEvidence && len(members) < maxBundleEvidenceMembers) {
+			if rel, err := filepath.Rel(rootDir, path); err == nil {
+				rel = filepath.ToSlash(rel)
+				if _, known := tracked[rel]; tracked == nil || known {
+					memberPath = rel
+				}
+			}
+		}
+		if entry.IsDir() && memberPath == "" {
 			return nil
 		}
 		info, err := entry.Info()
@@ -1556,30 +1573,17 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			return nil
 		}
 		modTime := info.ModTime().UnixNano()
-		size := info.Size()
-		summary.SizeBytes += size
-		if modTime > summary.ModTimeUnixNano {
-			summary.ModTimeUnixNano = modTime
+		var size int64
+		if !entry.IsDir() {
+			size = info.Size()
+			summary.SizeBytes += size
+			summary.ModTimeUnixNano = max(summary.ModTimeUnixNano, modTime)
 		}
-		if tracked != nil {
-			if rel, err := filepath.Rel(rootDir, path); err == nil {
-				rel = filepath.ToSlash(rel)
-				if _, ok := tracked[rel]; ok {
-					members = append(members, bundleMemberSnapshot{
-						relPath:         rel,
-						modTimeUnixNano: modTime,
-						sizeBytes:       size,
-					})
-				}
-			}
-		} else if captureEvidence && len(members) < maxBundleEvidenceMembers {
-			if rel, err := filepath.Rel(rootDir, path); err == nil {
-				members = append(members, bundleMemberSnapshot{
-					relPath:         filepath.ToSlash(rel),
-					modTimeUnixNano: modTime,
-					sizeBytes:       size,
-				})
-			}
+		// A directory timestamp records additions and deletions in readable siblings.
+		if memberPath != "" {
+			members = append(members, bundleMemberSnapshot{
+				relPath: memberPath, modTimeUnixNano: modTime, sizeBytes: size,
+			})
 		}
 		return nil
 	})
