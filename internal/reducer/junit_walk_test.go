@@ -30,15 +30,34 @@ func TestSelectJUnitReportFilesRejectsTraversalSelectors(t *testing.T) {
 
 func TestSelectJUnitReportFilesNestedBuildProject(t *testing.T) {
 	project := t.TempDir()
-	report := filepath.Join(project, "build", "build", "test-results", "test", "TEST-Nested.xml")
+	nestedRoot := filepath.Join(project, "build", "build", "test-results", "test", "TEST-Nested.xml")
+	nestedFeature := filepath.Join(project, "build", "feature", "build", "test-results", "test", "TEST-Feature.xml")
+	writeGeneratedFile(t, nestedRoot, "<testsuite/>")
+	writeGeneratedFile(t, nestedFeature, "<testsuite/>")
+
+	invocation := analyzeSemanticInvocation([]string{":build:test", ":build:feature:test"})
+	invocation.observeTask("> Task :build:test")
+	invocation.observeTask("> Task :build:feature:test")
+
+	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
+	want := []string{nestedRoot, nestedFeature}
+	if !reflect.DeepEqual(sel.files, want) {
+		t.Fatalf("expected nested :build:* reports %v, got %+v", want, sel.files)
+	}
+}
+
+func TestSelectJUnitReportFilesCheckoutNamedSkippedDir(t *testing.T) {
+	parent := t.TempDir()
+	project := filepath.Join(parent, "buildSrc")
+	report := filepath.Join(project, "app", "build", "test-results", "test", "TEST-A.xml")
 	writeGeneratedFile(t, report, "<testsuite/>")
 
-	invocation := analyzeSemanticInvocation([]string{":build:test"})
-	invocation.observeTask("> Task :build:test")
+	invocation := analyzeSemanticInvocation([]string{"test"})
+	invocation.observeTask("> Task :app:test")
 
 	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
 	if len(sel.files) != 1 || sel.files[0] != report {
-		t.Fatalf("expected nested :build:test report %q, got %+v", report, sel)
+		t.Fatalf("expected report %q inside checkout named buildSrc, got %+v", report, sel)
 	}
 }
 

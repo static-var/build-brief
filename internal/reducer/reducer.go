@@ -1313,7 +1313,12 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 			}
 		}
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
+	var selection junitReportSelection
+	if invocation.hasTaskEvents && selectorsReferenceBuildProject(invocation.activeTasks.values) {
+		selection = findScopedJUnitReportFilesFullWalk(projectDir, startedAt, true, matchesScope, onStale)
+	} else {
+		selection = findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
+	}
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1349,7 +1354,16 @@ func reusedJUnitScope(projectDir string, invocation semanticInvocation) func(str
 }
 
 func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
+	selectors := invocation.TaskSelectors
+	if invocation.hasTaskEvents {
+		selectors = invocation.cachedTasks.values
+	}
+	var selection junitReportSelection
+	if selectorsReferenceBuildProject(selectors) {
+		selection = findScopedJUnitReportFilesFullWalk(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
+	} else {
+		selection = findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
+	}
 	selection.reused = true
 	if invocation.hasTaskEvents && invocation.cachedTasks.truncated {
 		selection.truncated = true

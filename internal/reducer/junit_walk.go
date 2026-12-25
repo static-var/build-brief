@@ -156,7 +156,7 @@ func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, done <-chan 
 // walk order while avoiding source file sorting and non-test build outputs.
 // It fans out at the first directory level with at least 4 subdirs using a
 // worker-sized window of bounded channels and cancels immediately if visit
-// returns false.
+// returns false. Descendant skip rules are not applied to the checkout root.
 func walkJUnitTestResultsDirs(projectDir string, visit func(string, error) bool) {
 	info, err := os.Lstat(projectDir)
 	if err != nil {
@@ -164,10 +164,33 @@ func walkJUnitTestResultsDirs(projectDir string, visit func(string, error) bool)
 		return
 	}
 	rootEntry := fs.FileInfoToDirEntry(info)
-	if !rootEntry.IsDir() || artifacts.ShouldSkipDir(rootEntry) {
+	if !rootEntry.IsDir() {
 		return
 	}
 	walkJUnitContainer(projectDir, rootEntry.Name() == "build", true, visit)
+}
+
+func selectorsReferenceBuildProject(selectors []string) bool {
+	for _, sel := range selectors {
+		lastColon := strings.LastIndex(sel, ":")
+		if lastColon <= 0 {
+			continue
+		}
+		for _, seg := range strings.Split(strings.TrimPrefix(sel[:lastColon], ":"), ":") {
+			if seg == "build" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func findScopedJUnitReportFilesFullWalk(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
+	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
+	threshold := startedAt.Add(-junitTimeSkew)
+	candidates := 0
+	walkJUnitReportTree(projectDir, projectDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection)
+	return selection
 }
 
 func walkJUnitContainer(dirPath string, namedBuild, allowParallel bool, visit func(string, error) bool) bool {
