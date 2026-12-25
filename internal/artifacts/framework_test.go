@@ -34,6 +34,11 @@ func TestStandardRootTreatsFrameworkAsOneArtifact(t *testing.T) {
 func TestFrameworkHintParentSteps(t *testing.T) {
 	const wrapper = "custom-output/Wrapper.framework"
 	const kit = wrapper + "/Kit.xcframework"
+	for _, suffix := range []string{"/..", "/..;", `\..`} {
+		if got := NormalizeHint(wrapper + suffix); got != "" {
+			t.Errorf("expected no bundle for %q, got %q", wrapper+suffix, got)
+		}
+	}
 	for _, tc := range []struct{ suffix, want string }{
 		{"/../Info.plist", wrapper},
 		{`\..\Info.plist`, wrapper},
@@ -62,6 +67,7 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	project := t.TempDir()
 	hidden := filepath.Join(project, "app/build/XCFrameworks/Kit.xcframework/hidden")
 	writeFile(t, filepath.Join(hidden, "Info.plist"), "contents")
+	readable := Capture(project)
 	if err := os.Chmod(hidden, 0); err != nil {
 		t.Skip(err)
 	}
@@ -69,13 +75,17 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	if _, err := os.ReadDir(hidden); err == nil {
 		t.Skip("process can still read the directory")
 	}
+	started := time.Now().Add(time.Hour)
+	lost := FindGeneratedWithMetadata(project, started, readable, nil)
+	if lost.Metadata.ErrorCount != 1 || len(lost.Artifacts) != 0 {
+		t.Errorf("a partial read must not turn the bundle into a new artifact: %+v", lost)
+	}
 	const kit = "app/build/XCFrameworks/Kit.xcframework"
 	for i := range maxArtifactsReported + 1 {
 		writeFile(t, filepath.Join(project, "app/build/XCFrameworks", fmt.Sprintf("lib-%02d.jar", i)), "jar")
 	}
 	hints := []string{kit, "app/build/XCFrameworks/lib-20.jar"}
 	before := Capture(project)
-	started := time.Now().Add(time.Hour)
 	generated := FindGeneratedWithMetadata(project, started, before, hints)
 	available := FindAvailableWithMetadata(project, hints)
 	if got := available.Metadata.Discovered; got != maxArtifactsReported+2 {
@@ -93,6 +103,12 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	if !after.Metadata.SnapshotTruncated || len(after.Artifacts) != 0 {
 		t.Errorf("a partial snapshot must not report an unchanged framework as new: %+v", after)
 	}
+	const jar = "app/build/libs/copied.jar"
+	writeFile(t, filepath.Join(project, jar), "jar")
+	copied := FindGeneratedWithMetadata(project, started, before, hints)
+	if len(copied.Artifacts) != 1 || copied.Artifacts[0].Path != jar {
+		t.Errorf("a partial bundle must not hide a new JAR with an old timestamp: %+v", copied)
+	}
 }
 
 func TestEscapedArtifactScanErrors(t *testing.T) {
@@ -101,5 +117,36 @@ func TestEscapedArtifactScanErrors(t *testing.T) {
 	msg := collector.metadata.Errors[0]
 	if strings.ContainsAny(msg, "\n\x1b") || int64(len(msg)) != collector.metadata.ErrorBytes {
 		t.Fatalf("unexpected scan error: %q", msg)
+	}
+}
+
+func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
+	project := t.TempDir()
+	const root = "app/build/XCFrameworks/"
+	const nested = root + "Wrapper.framework/Kit.xcframework"
+	writeFile(t, filepath.Join(project, nested, "Info.plist"), "kit")
+	for i := range maxArtifactsReported + 1 {
+		writeFile(t, filepath.Join(project, root, fmt.Sprintf("lib-%02d.jar", i)), "jar")
+	}
+	blocked := filepath.Join(project, root, "unreadable")
+	writeFile(t, filepath.Join(blocked, "ignored"), "contents")
+	before := Capture(project)
+	const recovered = root + "unreadable/recovered.jar"
+	writeFile(t, filepath.Join(project, recovered), "recovered")
+	if err := os.Chmod(blocked, 0100); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0755) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("process can still read the directory")
+	}
+	hints := []string{nested, root + "lib-20.jar", recovered}
+	available := FindAvailableWithMetadata(project, hints)
+	if available.Metadata.ErrorCount != 1 || available.Metadata.Discovered != maxArtifactsReported+3 {
+		t.Errorf("expected a single discovery per output and one read error: %+v", available.Metadata)
+	}
+	generated := FindGeneratedWithMetadata(project, time.Time{}, before, hints)
+	if generated.Metadata.ErrorCount != 1 || generated.Metadata.Discovered != 1 || !containsArtifact(generated.Artifacts, "JAR", recovered) {
+		t.Errorf("expected only the hinted JAR and one read error: %+v", generated)
 	}
 }
