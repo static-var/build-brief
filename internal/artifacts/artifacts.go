@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"container/heap"
+	"hash/maphash"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -361,6 +362,37 @@ type bundleMemberSnapshot struct {
 type bundleSnapshotEvidence struct {
 	rootModTimeUnixNano int64
 	members             []bundleMemberSnapshot
+	overflow            bundleOverflow
+}
+
+var bundleSeed = maphash.MakeSeed()
+
+// Only compare files that were visible at capture. Keep the individual
+// member checks for scans that lose access to another directory.
+type bundleOverflow struct {
+	sum        uint64
+	unreadable []string
+	incomplete bool
+}
+
+func (b *bundleOverflow) omit(path string, capture bool) {
+	if b.incomplete || b.excluded(path) {
+		return
+	}
+	if !capture || path == "" || len(b.unreadable) >= maxBundleEvidenceDirs {
+		b.incomplete = true
+		return
+	}
+	b.unreadable = append(b.unreadable, strings.Clone(path))
+}
+
+func (b *bundleOverflow) excluded(path string) bool {
+	for _, dir := range b.unreadable {
+		if rest, ok := strings.CutPrefix(path, dir); ok && (rest == "" || rest[0] == filepath.Separator) {
+			return true
+		}
+	}
+	return false
 }
 
 type SnapshotEntry struct {
@@ -1339,6 +1371,10 @@ func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
 		if before.bundle.rootModTimeUnixNano != current.bundle.rootModTimeUnixNano {
 			return true
 		}
+		a, b := before.bundle.overflow, current.bundle.overflow
+		if !a.incomplete && !b.incomplete && a.sum != b.sum {
+			return true
+		}
 		return bundleMembersChanged(before.bundle.members, current.bundle.members, current.partial)
 	}
 	if current.partial {
@@ -1591,6 +1627,18 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 	var tracked map[string]struct{}
 	var members []bundleMemberSnapshot
 	var fileCount, dirCount int
+	var overflow bundleOverflow
+	if baseline != nil {
+		overflow.unreadable = baseline.overflow.unreadable
+		overflow.incomplete = baseline.overflow.incomplete
+	}
+	readError := func(path string, err error) {
+		summary.partial = true
+		overflow.omit(strings.TrimPrefix(path, rootDir), captureEvidence)
+		if reportError != nil {
+			reportError(path, err)
+		}
+	}
 	if baseline != nil && len(baseline.members) > 0 {
 		tracked = make(map[string]struct{}, len(baseline.members))
 		for _, member := range baseline.members {
@@ -1600,10 +1648,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 	}
 	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			summary.partial = true
-			if reportError != nil {
-				reportError(path, walkErr)
-			}
+			readError(path, walkErr)
 			return nil
 		}
 		if path == rootDir || entry.Type()&fs.ModeSymlink != 0 {
@@ -1627,10 +1672,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 		}
 		info, err := entry.Info()
 		if err != nil {
-			summary.partial = true
-			if reportError != nil {
-				reportError(path, err)
-			}
+			readError(path, err)
 			return nil
 		}
 		modTime := info.ModTime().UnixNano()
@@ -1639,6 +1681,12 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			size = info.Size()
 			summary.SizeBytes += size
 			summary.ModTimeUnixNano = max(summary.ModTimeUnixNano, modTime)
+			if memberPath == "" && (captureEvidence || baseline != nil) && !overflow.incomplete {
+				rel := strings.TrimPrefix(path, rootDir)
+				if !overflow.excluded(rel) {
+					overflow.sum ^= maphash.Comparable(bundleSeed, bundleMemberSnapshot{rel, modTime, size})
+				}
+			}
 		}
 		// A directory timestamp records additions and deletions in readable siblings.
 		if memberPath != "" {
@@ -1657,6 +1705,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 		summary.bundle = &bundleSnapshotEvidence{
 			rootModTimeUnixNano: initialModTime.UnixNano(),
 			members:             members,
+			overflow:            overflow,
 		}
 	}
 	return summary
