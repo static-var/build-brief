@@ -28,7 +28,7 @@ func TestAbsoluteBuildThroughJunction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer link.root.Close()
+	defer link.close()
 	if !matchesRoot(link.root, out) {
 		t.Fatal("junction selected the wrong build directory")
 	}
