@@ -38,6 +38,7 @@ type rootedArtifactEntry struct {
 
 type linkedBuildRoot struct {
 	aliases     []string
+	caseAliases map[string]bool
 	projectPath string
 	projectLink string
 	dir         string
@@ -179,6 +180,16 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 			link.aliases = append(link.aliases, candidate)
 		}
 	}
+	// Verify case variants while the selected directory still has its name.
+	// After a rename the filesystem cannot distinguish an alias from a typo.
+	if link.projectPath != "" {
+		probe := artifactCollector{hintRoot: project, hintAlias: c.hintAlias, linkedBuild: link}
+		for _, name := range []string{"outputs", "tmp"} {
+			if to, err := dir.Readlink(name); err == nil {
+				probe.linkedOutputDir(to)
+			}
+		}
+	}
 	return link, nil
 }
 
@@ -260,6 +271,9 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 // need point to the original build, but they can still name the same entry.
 func (c *artifactCollector) isSelectedBuild(path string) bool {
 	link := c.linkedBuild
+	if link.caseAliases[path] {
+		return true
+	}
 	for _, name := range []string{link.projectPath, link.projectLink} {
 		if name == path {
 			return true
@@ -273,6 +287,12 @@ func (c *artifactCollector) isSelectedBuild(path string) bool {
 		}
 		b, err := fsutil.LstatConfined(c.hintRoot, path)
 		if err == nil && fsutil.SameFile(a, b) {
+			if link.dir == "" { // Only record names during the binding probes.
+				if link.caseAliases == nil {
+					link.caseAliases = make(map[string]bool)
+				}
+				link.caseAliases[path] = true
+			}
 			return true
 		}
 	}
