@@ -959,15 +959,9 @@ func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *s
 		captureArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, artifacts)
 	}
 
-	captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, func(path string) bool {
-		return true
-	})
+	captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, true)
+	captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, true)
+	captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, false)
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
@@ -977,15 +971,12 @@ func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Sna
 	for _, root := range artifactRoots {
 		scanArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, threshold, snapshot, collector, hints)
 	}
-	*classCount += countChangedFiles(filepath.Join(buildDir, "classes"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	*classCount += countChangedFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	*codegenCount += countChangedFiles(filepath.Join(buildDir, "generated"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, func(path string) bool {
-		return true
-	})
+	classes := func(dir string) int {
+		return collector.countChangedFiles(dir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, true)
+	}
+	*classCount += classes(filepath.Join(buildDir, "classes"))
+	*classCount += classes(filepath.Join(buildDir, "tmp", "kotlin-classes"))
+	*codegenCount += collector.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, false)
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
@@ -1144,61 +1135,6 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 	})
 }
 
-func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, match func(path string) bool) {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
-		return
-	}
-
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if !match(filepath.ToSlash(path)) {
-			return nil
-		}
-
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
-		if !ok {
-			return nil
-		}
-		retainer.retain(relativePath, state)
-		return nil
-	})
-}
-
-func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry, match func(path string) bool) int {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
-		return 0
-	}
-
-	count := 0
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if !match(filepath.ToSlash(path)) {
-			return nil
-		}
-
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
-		if !ok || !shouldReportState(relativePath, state, threshold, useSnapshot, snapshotTruncated, beforeEntries) {
-			return nil
-		}
-		count++
-		return nil
-	})
-
-	return count
-}
-
 func relativeArtifactPath(projectDir, path string) string {
 	relativePath, err := filepath.Rel(projectDir, path)
 	if err != nil {
@@ -1309,23 +1245,6 @@ func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string
 		Path:      artifactPath,
 		SizeBytes: state.SizeBytes,
 	}, state, true
-}
-
-func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string, SnapshotEntry, bool) {
-	info, err := entry.Info()
-	if err != nil {
-		return "", SnapshotEntry{}, false
-	}
-
-	relativePath, err := filepath.Rel(projectDir, path)
-	if err != nil {
-		relativePath = path
-	}
-
-	return filepath.ToSlash(relativePath), SnapshotEntry{
-		ModTimeUnixNano: info.ModTime().UnixNano(),
-		SizeBytes:       info.Size(),
-	}, true
 }
 
 func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {

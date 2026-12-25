@@ -128,6 +128,8 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	if err := os.Symlink("out", build); err != nil {
 		t.Skip(err)
 	}
+	classes := filepath.Join(build, "tmp", "kotlin-classes")
+	writeFile(t, filepath.Join(classes, "Original.class"), "original")
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
@@ -137,6 +139,13 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	writeFile(t, archive, "replacement")
 	if err := os.Symlink("out", build); err != nil {
 		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(classes, "Other.class"), "other")
+	writeFile(t, filepath.Join(classes, "Another.class"), "another")
+	var changed, generated int
+	scanBuildDir(build, project, time.Time{}, Snapshot{}, c, nil, &changed, &generated)
+	if changed != 1 {
+		t.Errorf("counted classes in a different checkout: %d", changed)
 	}
 	scanAvailableBuildDir(build, project, c, nil)
 	if err := os.Rename(project, project+"-other"); err != nil {
@@ -296,6 +305,8 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 	if err := os.Symlink("real", build); err != nil {
 		t.Skip(err)
 	}
+	before := Capture(project)
+	writeFile(t, filepath.Join(target, "shared/kotlin-classes/New.class"), "new")
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
@@ -329,6 +340,13 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 		if err != nil || info.Size() != 3 {
 			t.Errorf("lost the selected build for %q: %v, %v", path, info, err)
 		}
+	}
+	classes := filepath.Join(build, "tmp", "kotlin-classes")
+	writeFile(t, filepath.Join(classes, "Replacement.class"), "other")
+	writeFile(t, filepath.Join(classes, "Second.class"), "other")
+	got := c.countChangedFiles(classes, time.Time{}, before.Captured, false, before.ClassEntries, true)
+	if got != 1 {
+		t.Fatalf("expected only New.class from the selected build, got %d changed classes", got)
 	}
 }
 
