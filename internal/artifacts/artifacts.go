@@ -1226,13 +1226,14 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 		}
 	}
 	artifact, state, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, baseline, collector.addError)
-	if !ok {
-		return
-	}
-	if shouldReportHintState(artifact.Path, state, threshold, snapshot) {
-		collector.claimedHints = append(collector.claimedHints, claimedHint{path: resolvedPath, info: entry})
+	// Remember the exact lookup even when unchanged. Only a reported hit
+	// can suppress other spellings that identify the same file.
+	claim := claimedHint{path: resolvedPath}
+	if ok && shouldReportHintState(artifact.Path, state, threshold, snapshot) {
+		claim.info = entry
 		collector.add(artifact)
 	}
+	collector.claimedHints = append(collector.claimedHints, claim)
 }
 
 func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {

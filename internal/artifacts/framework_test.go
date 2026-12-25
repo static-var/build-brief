@@ -427,6 +427,11 @@ func TestRepeatedGeneratedBundleHintsReportOneReadError(t *testing.T) {
 	if !containsArtifact(got.Artifacts, "XCFRAMEWORK", bundle) || got.Metadata.Discovered != 1 || got.Metadata.ErrorCount != 1 {
 		t.Fatalf("expected one bundle and one read error: %+v", got)
 	}
+	stale := FindGeneratedWithMetadata(project, time.Now().Add(time.Hour), Snapshot{}, hints)
+	if stale.Metadata.Discovered != 0 || stale.Metadata.ErrorCount != 1 {
+		t.Fatalf("expected one read error for repeated unchanged bundle hints: %+v", stale)
+	}
+
 }
 
 func TestScopedBundleAliasStopsAtOuterFramework(t *testing.T) {
