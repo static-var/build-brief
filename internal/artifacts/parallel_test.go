@@ -200,31 +200,34 @@ func TestParallelScanPreservesInterleavedWalkErrorOrder(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("chmod permission test requires non-root Unix")
 	}
+	previous := runtime.GOMAXPROCS(3)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+
 	project := t.TempDir()
 	aLibs := filepath.Join(project, "a", "build", "libs")
+	cLibs := filepath.Join(project, "c", "build", "libs")
 	zDir := filepath.Join(project, "z")
-	// Four top-level directories also exercise concurrent discovery.
-	for _, path := range []string{aLibs, filepath.Join(project, "b", "build"), filepath.Join(project, "c", "build"), zDir} {
+	// The three scans fill the queue. Reporting z drains a but leaves c queued.
+	for _, path := range []string{aLibs, filepath.Join(project, "b", "build"), cLibs, zDir} {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Chmod(aLibs, 0o000); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{aLibs, cLibs, zDir} {
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
 	}
-	if err := os.Chmod(zDir, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chmod(aLibs, 0o755)
-		_ = os.Chmod(zDir, 0o755)
-	})
 
-	avail := FindAvailableWithMetadata(project, nil)
-	if len(avail.Metadata.Errors) < 2 {
-		t.Fatalf("expected at least 2 errors, got %v", avail.Metadata.Errors)
+	errs := FindAvailableWithMetadata(project, nil).Metadata.Errors
+	want := []string{"a/build/libs", "c/build/libs", "z"}
+	if len(errs) != len(want) {
+		t.Fatalf("expected errors for %v, got %v", want, errs)
 	}
-	if !strings.Contains(avail.Metadata.Errors[0], "a/build/libs") || !strings.Contains(avail.Metadata.Errors[1], "z") {
-		t.Fatalf("expected a/build/libs error before z walk error, got %v", avail.Metadata.Errors)
+	for i, path := range want {
+		if !strings.HasPrefix(errs[i], path+": ") {
+			t.Fatalf("expected error order %v, got %v", want, errs)
+		}
 	}
 }
