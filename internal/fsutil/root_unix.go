@@ -15,7 +15,7 @@ import (
 // OpenConfinedDirectory pins a readable directory below a search-only ancestor.
 // It returns nil without an error for missing directories and links.
 func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
-	handle, err := openConfined(project, rel, true)
+	handle, err := openConfinedDir(project, rel, unix.O_RDONLY)
 	if handle == nil {
 		return nil, err
 	}
@@ -31,61 +31,37 @@ func OpenConfinedDirectory(project *os.Root, rel string) (*os.Root, error) {
 	return r, nil
 }
 
-func openConfined(project *os.Root, rel string, directory bool) (*os.File, error) {
+func openConfinedDir(project *os.Root, rel string, finalAccess int) (*os.File, error) {
 	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
 		return nil, os.ErrPermission
 	}
-	projectDir := project.Name()
-	curFD, err := openUnixNoEINTR(projectDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+	dir, err := project.OpenFile(".", unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
-		if isSkipDirProbeErr(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer func() {
-		if curFD >= 0 {
-			_ = unix.Close(curFD)
-		}
-	}()
-
-	if err := verifyRoot(project, curFD); err != nil {
 		return nil, err
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	for len(parts) > 0 {
-		flags := dirSearchFlag | unix.O_DIRECTORY
+		flags := dirSearchFlag
 		if len(parts) == 1 {
-			flags = unix.O_RDONLY | unix.O_DIRECTORY
-			if !directory {
-				var st unix.Stat_t
-				if err := unix.Fstatat(curFD, parts[0], &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-					return nil, err
-				}
-				if st.Mode&unix.S_IFMT != unix.S_IFREG {
-					return nil, os.ErrPermission
-				}
-				flags = unix.O_RDONLY | unix.O_NONBLOCK
-			}
+			flags = finalAccess
 		}
-		nextFD, err := openatUnixNoEINTR(curFD, parts[0], flags|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+		curFD := int(dir.Fd())
+		nextFD, err := openatUnixNoEINTR(curFD, parts[0], flags|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
 		if errors.Is(err, unix.EACCES) && dirSearchFlag == unix.O_RDONLY && len(parts) > 1 {
 			nextFD, err = openThroughSearchOnly(curFD, parts[0], parts[1])
 			parts = parts[1:]
 		}
+		_ = dir.Close()
 		if err != nil {
 			if isSkipDirProbeErr(err) {
 				return nil, nil
 			}
 			return nil, err
 		}
-		_ = unix.Close(curFD)
-		curFD = nextFD
+		dir = os.NewFile(uintptr(nextFD), parts[0])
 		parts = parts[1:]
 	}
-	file := os.NewFile(uintptr(curFD), rel)
-	curFD = -1
-	return file, nil
+	return dir, nil
 }
 
 func verifyRoot(r *os.Root, fd int) error {
@@ -104,20 +80,15 @@ func verifyRoot(r *os.Root, fd int) error {
 	if err != nil {
 		return err
 	}
+	return verifyIdentity(info, &want)
+}
+
+func verifyIdentity(info os.FileInfo, want *unix.Stat_t) error {
 	got, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || uint64(got.Dev) != uint64(want.Dev) || uint64(got.Ino) != uint64(want.Ino) {
 		return os.ErrPermission
 	}
 	return nil
-}
-
-func openUnixNoEINTR(path string, flags int) (int, error) {
-	for {
-		fd, err := unix.Open(path, flags, 0)
-		if err != unix.EINTR {
-			return fd, err
-		}
-	}
 }
 
 func openatUnixNoEINTR(dirfd int, path string, flags int) (int, error) {
