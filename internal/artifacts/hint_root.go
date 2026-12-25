@@ -218,6 +218,11 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 		if !ok {
 			return nil, "", fs.ErrPermission
 		}
+	} else if filepath.Clean(target) != target {
+		// A parent step after a link applies to its destination. Let the
+		// pinned checkout resolve each component in order.
+		sep := string(filepath.Separator)
+		return c.hintRoot, link.projectPath + sep + target + sep + rest, nil
 	} else {
 		local = filepath.Join(link.projectPath, target)
 		if !filepath.IsLocal(local) {
@@ -376,7 +381,7 @@ func (c *artifactCollector) rewriteAbsoluteAlias(root *os.Root, rel string) (str
 			local, ok = localAlias(target, link.aliases...)
 		}
 		if ok {
-			return filepath.Join(local, rel[i+1:]), true
+			return local + rel[i:], true
 		}
 		break
 	}

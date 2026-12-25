@@ -334,3 +334,32 @@ func TestAbsoluteBuildTargetUsesVerifiedCheckoutName(t *testing.T) {
 		t.Fatalf("did not keep original build directory: %v, %v", info, err)
 	}
 }
+
+func TestLinkedOutputWithParentStepAfterAlias(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires Unix path resolution")
+	}
+	for _, absolute := range []bool{false, true} {
+		project := t.TempDir()
+		for _, dir := range []string{"real-build", "sub/deeper"} {
+			if err := os.MkdirAll(filepath.Join(project, dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hop := "sub/deeper"
+		if absolute {
+			hop = filepath.Join(project, hop)
+		}
+		for path, target := range map[string]string{"build": "real-build", "real-build/outputs": "../hop/../shared", "hop": hop} {
+			if err := os.Symlink(target, filepath.Join(project, path)); err != nil {
+				t.Skip(err)
+			}
+		}
+		writeFile(t, filepath.Join(project, "sub/shared/apk/app.apk"), "apk")
+		writeFile(t, filepath.Join(project, "shared/apk/app.apk"), "wrong file")
+		got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+		if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" || got.Artifacts[0].SizeBytes != 3 {
+			t.Errorf("wrong output for hop %q: %+v", hop, got)
+		}
+	}
+}
