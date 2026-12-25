@@ -87,3 +87,50 @@ func TestJUnitReportSwapAfterSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestJUnitLinkTargetLookupOrder(t *testing.T) {
+	project := t.TempDir()
+	dir := filepath.Join(project, "app", "build", "test-results", "test")
+	writeGeneratedFile(t, filepath.Join(dir, "ordinary.xml"), "<testsuite/>")
+	writeGeneratedFile(t, filepath.Join(project, "reports", "actual.xml"), "<testsuite/>")
+	for name, target := range map[string]string{
+		"TEST-broken.xml": "missing" + string(filepath.Separator) + ".." + string(filepath.Separator) + "ordinary.xml",
+		"TEST-chain.xml":  "alias.xml",
+		"alias.xml":       filepath.Join(project, "reports", "actual.xml"),
+		"TEST-loop.xml":   "TEST-loop.xml",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skip(err)
+		}
+	}
+	roots := &checkoutRoot{}
+	defer roots.close()
+	sel := selectJUnitReportFilesWithRoot(project, time.Now().Add(-time.Minute), false, semanticInvocation{}, roots)
+	if len(sel.files) != 1 || filepath.Base(sel.files[0]) != "TEST-chain.xml" || sel.errorCount != 2 {
+		t.Fatalf("expected exactly one valid link chain: %+v", sel)
+	}
+	if _, _, err := readJUnitReport(sel.rootedFiles[sel.files[0]], new(bytes.Buffer)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJUnitCheckoutRejectsReplacedDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := openJUnitCheckout(path, before); err == nil {
+		root.Close()
+		t.Fatal("opened a different checkout after inspection")
+	}
+}

@@ -52,39 +52,118 @@ type junitDirEvent struct {
 
 const junitStreamChannelCap = 16
 
-// A report link may point outside test-results, but its target must stay inside
-// the checkout. Resolve it once so selection and reading use the same name.
+func openJUnitCheckout(path string, expected fs.FileInfo) (*os.Root, error) {
+	root, err := os.OpenRoot(path + string(filepath.Separator) + ".")
+	if err != nil {
+		return nil, err
+	}
+	actual, err := root.Stat(".")
+	if err == nil && os.SameFile(expected, actual) {
+		return root, nil
+	}
+	_ = root.Close()
+	if err != nil {
+		return nil, err
+	}
+	return nil, errors.New("project directory changed during JUnit discovery")
+}
+
+// Absolute targets must name this checkout. Keep the rest verbatim so the
+// filesystem resolves components in order, including links followed by "..".
+func linkTarget(projectDir, link, target string) (string, error) {
+	target = filepath.FromSlash(target)
+	if filepath.IsAbs(target) {
+		prefix := projectDir
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		if len(target) < len(prefix) || !samePathPrefix(target[:len(prefix)], prefix) {
+			return "", fs.ErrPermission
+		}
+		return target[len(prefix):], nil
+	}
+	parent, _ := filepath.Split(link)
+	return parent + target, nil
+}
+
+func samePathPrefix(a, b string) bool {
+	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+}
+
+// Search-only ancestors cannot be opened by os.Root. Only discard leading
+// parent steps from the known, non-symlinked discovery path.
+func searchableLinkPath(link, target string) string {
+	if filepath.IsAbs(target) {
+		return target
+	}
+	parent := filepath.Dir(link)
+	for strings.HasPrefix(target, ".."+string(filepath.Separator)) && parent != "." {
+		target = target[3:]
+		parent = filepath.Dir(parent)
+	}
+	if parent == "." {
+		return target
+	}
+	return parent + string(filepath.Separator) + target
+}
+
 func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedReport) (rootedReport, error) {
-	target, err := report.root.Readlink(report.rel)
+	link, err := filepath.Rel(projectDir, path)
 	if err != nil {
 		return rootedReport{}, err
 	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
-	} else {
-		projectDir, err = filepath.Abs(projectDir)
-		if err != nil {
-			return rootedReport{}, err
-		}
-	}
-	rel, err := filepath.Rel(projectDir, target)
-	if err != nil || !filepath.IsLocal(rel) {
-		return rootedReport{}, fs.ErrPermission
-	}
-	if _, err := c.project.Stat(rel); errors.Is(err, fs.ErrPermission) {
-		// os.Root cannot traverse a directory with search permission only.
-		dir, err := openConfinedDirectory(c.project, filepath.Dir(rel))
-		if err != nil {
-			return rootedReport{}, err
-		}
-		if dir == nil {
-			return rootedReport{}, fs.ErrNotExist
-		}
-		return rootedReport{root: dir, rel: filepath.Base(rel)}, nil
-	} else if err != nil {
+	projectDir, err = filepath.Abs(projectDir)
+	if err != nil {
 		return rootedReport{}, err
 	}
-	return rootedReport{root: c.project, rel: rel}, nil
+	for hop := 0; hop < 40; hop++ {
+		target, err := report.root.Readlink(report.rel)
+		if report.root != c.project && hop > 0 {
+			_ = report.root.Close()
+		}
+		if err != nil {
+			return rootedReport{}, err
+		}
+		rel, err := linkTarget(projectDir, link, target)
+		if err != nil {
+			return rootedReport{}, err
+		}
+		report = rootedReport{root: c.project, rel: rel}
+		info, err := c.project.Lstat(rel)
+		if errors.Is(err, fs.ErrPermission) {
+			if hop == 0 && !filepath.IsAbs(target) {
+				rel = searchableLinkPath(link, target)
+			}
+			parent, name := filepath.Split(rel)
+			parent = strings.TrimSuffix(parent, string(filepath.Separator))
+			if parent == "" || parent != filepath.Clean(parent) || !filepath.IsLocal(parent) {
+				return rootedReport{}, err
+			}
+			r, openErr := openConfinedDirectory(c.project, parent)
+			if openErr != nil {
+				return rootedReport{}, openErr
+			}
+			if r == nil {
+				return rootedReport{}, fs.ErrNotExist
+			}
+			report = rootedReport{root: r, rel: name}
+			info, err = r.Lstat(name)
+			if err != nil {
+				_ = r.Close()
+			}
+		}
+		if err != nil {
+			return rootedReport{}, err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return report, nil
+		}
+		link = rel
+	}
+	if report.root != c.project {
+		_ = report.root.Close()
+	}
+	return rootedReport{}, errors.New("too many JUnit report links")
 }
 
 type junitWalk struct {

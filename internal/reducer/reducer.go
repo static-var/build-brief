@@ -1341,7 +1341,7 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 	if err != nil || !info.IsDir() {
 		return selection
 	}
-	root.project, err = os.OpenRoot(projectDir)
+	root.project, err = openJUnitCheckout(projectDir, info)
 	if err != nil {
 		addSelectionError(&selection, projectDir, projectDir, err)
 		return selection
