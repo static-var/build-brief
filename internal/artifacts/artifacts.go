@@ -980,19 +980,29 @@ func ShouldSkipDir(entry fs.DirEntry) bool {
 }
 
 func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *snapshotEntryRetainer) {
+	outputs := inspectOutputs(nil, buildDir)
 	for _, root := range artifactRoots {
+		if !outputs.has(root.parts[0]) {
+			continue
+		}
 		captureArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, artifacts)
 	}
 
-	captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, func(path string) bool {
-		return true
-	})
+	if outputs.has("classes") {
+		captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, func(path string) bool {
+			return strings.HasSuffix(strings.ToLower(path), ".class")
+		})
+	}
+	if outputs.has("tmp") {
+		captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, func(path string) bool {
+			return strings.HasSuffix(strings.ToLower(path), ".class")
+		})
+	}
+	if outputs.has("generated") {
+		captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, func(path string) bool {
+			return true
+		})
+	}
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
@@ -1003,19 +1013,29 @@ func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Sna
 	if closeLink != nil {
 		defer closeLink()
 	}
+	outputs := collector.listOutputs(buildDir)
 	for _, root := range artifactRoots {
+		if !outputs.has(root.parts[0]) {
+			continue
+		}
 		scanArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, threshold, snapshot, collector, hints)
 	}
-	collector.countBuildOutputs(buildDir, threshold, snapshot, classCount, codegenCount)
+	collector.countBuildOutputs(outputs, buildDir, threshold, snapshot, classCount, codegenCount)
 }
 
-func (c *artifactCollector) countBuildOutputs(buildDir string, threshold time.Time, snapshot Snapshot, classCount, codegenCount *int) {
+func (c *artifactCollector) countBuildOutputs(outputs outputListing, buildDir string, threshold time.Time, snapshot Snapshot, classCount, codegenCount *int) {
 	classes := func(dir string) int {
 		return c.countChangedFiles(dir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, true)
 	}
-	*classCount += classes(filepath.Join(buildDir, "classes"))
-	*classCount += classes(filepath.Join(buildDir, "tmp", "kotlin-classes"))
-	*codegenCount += c.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, false)
+	if outputs.has("classes") {
+		*classCount += classes(filepath.Join(buildDir, "classes"))
+	}
+	if outputs.has("tmp") {
+		*classCount += classes(filepath.Join(buildDir, "tmp", "kotlin-classes"))
+	}
+	if outputs.has("generated") {
+		*codegenCount += c.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, false)
+	}
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
