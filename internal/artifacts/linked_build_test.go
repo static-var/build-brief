@@ -630,6 +630,7 @@ func TestSearchOnlyOutputParentKeepsOriginalChildren(t *testing.T) {
 	if err := os.Symlink("real", build); err != nil {
 		t.Skip(err)
 	}
+	writeFile(t, filepath.Join(project, "real", "outputs", "apk", "original.apk"), "original")
 	paths := []string{"tmp/kotlin-classes/App.class", "outputs/apk/app.apk"}
 	for _, path := range paths {
 		writeFile(t, filepath.Join(project, "real", path), "old")
@@ -668,5 +669,9 @@ func TestSearchOnlyOutputParentKeepsOriginalChildren(t *testing.T) {
 		if err != nil || string(got) != "old" {
 			t.Errorf("%s got %q, %v", path, got, err)
 		}
+	}
+	scanArtifactRoot(filepath.Join(build, "outputs", "apk"), project, time.Time{}, Snapshot{}, c, nil)
+	if !containsArtifact(c.artifacts, "APK", "build/outputs/apk/original.apk") || c.metadata.ErrorCount != 0 {
+		t.Fatalf("lost an original APK during enumeration: %+v, %+v", c.artifacts, c.metadata)
 	}
 }
