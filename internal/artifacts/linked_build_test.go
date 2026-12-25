@@ -299,3 +299,38 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 		t.Fatalf("did not keep original output: %v, %v", info, err)
 	}
 }
+
+func TestAbsoluteBuildTargetUsesVerifiedCheckoutName(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	alias := filepath.Join(base, "alias")
+	archive := filepath.Join(project, "out", "libs", "app.jar")
+	writeFile(t, archive, "jar")
+	real, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(project, alias); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(alias)
+	c.pinHints()
+	defer c.closeHints()
+	if c.hintRoot == nil {
+		t.Fatal("could not open checkout alias")
+	}
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, archive, "replacement")
+	sep := string(filepath.Separator)
+	link, err := c.openBuildLink("build", real+sep+"."+sep+"out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.root.Close()
+	info, err := link.root.Stat("libs/app.jar")
+	if err != nil || info.Size() != 3 {
+		t.Fatalf("did not keep original build directory: %v, %v", info, err)
+	}
+}

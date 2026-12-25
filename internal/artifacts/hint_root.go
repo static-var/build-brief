@@ -80,15 +80,23 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 	name := target
 	if filepath.IsAbs(target) {
 		// Keep parent steps intact until the kernel has followed any links.
-		base := strings.TrimSuffix(project.Name(), sep) + sep
-		if target == project.Name() || strings.HasPrefix(target, base) || filepath.Separator == '\\' && len(target) >= len(base) && strings.EqualFold(target[:len(base)], base) {
-			name = "."
-			if len(target) > len(base) {
-				name += sep + strings.TrimLeft(target[len(base):], sep)
+		for _, checkout := range []string{project.Name(), c.hintAlias} {
+			if checkout == "" {
+				continue
 			}
+			base := strings.TrimSuffix(checkout, sep)
+			if len(target) < len(base) || len(target) > len(base) && target[len(base)] != filepath.Separator {
+				continue
+			}
+			prefix := target[:len(base)]
+			if prefix != base && (filepath.Separator != '\\' || !strings.EqualFold(prefix, base)) {
+				continue
+			}
+			name = "." + target[len(base):]
 			if up, err := filepath.Rel(parent, "."); err == nil && up != "." {
 				name = up + sep + name
 			}
+			break
 		}
 	}
 	var dir *os.Root
