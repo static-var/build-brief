@@ -434,13 +434,13 @@ func Capture(projectDir string) Snapshot {
 		ClassEntries:    make(map[string]SnapshotEntry),
 		CodegenEntries:  make(map[string]SnapshotEntry),
 	}
-	var buildDirs []string
+	window := newCaptureWindow(projectDir, &snapshot)
 	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
 		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			buildDirs = append(buildDirs, buildDir)
+			window.submit(buildDir)
 			if skip {
 				return filepath.SkipDir
 			}
@@ -455,9 +455,7 @@ func Capture(projectDir string) Snapshot {
 
 		return nil
 	})
-	if len(buildDirs) > 0 {
-		captureBuildDirsParallel(buildDirs, projectDir, &snapshot)
-	}
+	window.finish()
 
 	return snapshot
 }
@@ -477,14 +475,14 @@ func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot 
 	classCount := 0
 	codegenCount := 0
 
-	var buildDirs []string
+	window := newScanWindow(projectDir, collector, hints, &classCount, &codegenCount)
 	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			collector.addError(path, walkErr)
+			window.submitWalkError(path, walkErr)
 			return nil
 		}
 		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			buildDirs = append(buildDirs, buildDir)
+			window.submitGenerated(buildDir, threshold, snapshot)
 			if skip {
 				return filepath.SkipDir
 			}
@@ -499,9 +497,7 @@ func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot 
 
 		return nil
 	})
-	if len(buildDirs) > 0 {
-		scanBuildDirsParallel(buildDirs, projectDir, threshold, snapshot, collector, hints, &classCount, &codegenCount)
-	}
+	window.finish()
 
 	for _, hint := range hints {
 		addHintArtifact(hint, projectDir, threshold, snapshot, collector)
@@ -530,14 +526,14 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.Truncated = hintsTruncated
 
-	var buildDirs []string
+	window := newScanWindow(projectDir, collector, hints, nil, nil)
 	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			collector.addError(path, walkErr)
+			window.submitWalkError(path, walkErr)
 			return nil
 		}
 		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			buildDirs = append(buildDirs, buildDir)
+			window.submitAvailable(buildDir)
 			if skip {
 				return filepath.SkipDir
 			}
@@ -552,9 +548,7 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 
 		return nil
 	})
-	if len(buildDirs) > 0 {
-		scanAvailableBuildDirsParallel(buildDirs, projectDir, collector, hints)
-	}
+	window.finish()
 
 	for _, hint := range hints {
 		addAvailableHintArtifact(hint, projectDir, collector)

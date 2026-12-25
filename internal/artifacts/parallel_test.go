@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,5 +81,150 @@ func TestParallelArtifactScanMatchesSequentialDeterministically(t *testing.T) {
 		if !reflect.DeepEqual(availFirst, availNext) {
 			t.Fatalf("non-deterministic FindAvailableWithMetadata on iteration %d", i)
 		}
+	}
+}
+
+func TestParallelScanIsolatesHintRewritesAndPreservesPartialSnapshot(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod permission test requires non-root Unix")
+	}
+	project := t.TempDir()
+	// Module A has a partly unreadable XCFramework bundle; Module B..E are normal.
+	bundle := filepath.Join(project, "modA", "build", "XCFrameworks", "release", "Core.xcframework")
+	blocked := filepath.Join(bundle, "ios-arm64", "Core.framework")
+	innerHint := filepath.Join(blocked, "Core.framework")
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "Info.plist"), []byte("plist"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		jar := filepath.Join(project, fmt.Sprintf("mod%d", i), "build", "libs", "lib.jar")
+		if err := os.MkdirAll(filepath.Dir(jar), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(jar, []byte("jar"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Chmod(blocked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+
+	snap := Capture(project)
+	if !snap.Metadata.ArtifactEntries.partial || !snap.Metadata.Truncated() {
+		t.Fatalf("expected partial snapshot metadata to survive parallel merge, got %+v", snap.Metadata)
+	}
+
+	hints := []string{innerHint, filepath.Join(project, "mod0", "build", "libs", "lib.jar")}
+	gen := FindGeneratedWithMetadata(project, time.Now().Add(-time.Minute), snap, hints)
+	if !gen.Metadata.SnapshotTruncated {
+		t.Fatalf("expected SnapshotTruncated=true from partial snapshot")
+	}
+	avail := FindAvailableWithMetadata(project, hints)
+	if avail.Metadata.ErrorCount == 0 {
+		t.Fatalf("expected unreadable bundle error to be recorded")
+	}
+}
+
+func TestParallelScanSkipsSymlinkedClassAndCodegenRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	project := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "A.class"), []byte("CAFE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildDir := filepath.Join(project, "app", "build")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(buildDir, "classes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(buildDir, "generated")); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := Capture(project)
+	if len(snap.ClassEntries) != 0 || len(snap.CodegenEntries) != 0 {
+		t.Fatalf("expected symlinked classes/generated roots to be skipped, got classes=%d codegen=%d", len(snap.ClassEntries), len(snap.CodegenEntries))
+	}
+	gen := FindGeneratedWithMetadata(project, time.Now().Add(-time.Minute), snap, nil)
+	if gen.ClassCount != 0 || gen.CodegenCount != 0 {
+		t.Fatalf("expected 0 changed counts for symlinked roots, got class=%d codegen=%d", gen.ClassCount, gen.CodegenCount)
+	}
+}
+
+func TestInspectBuildDirHandlesNonSearchableAndCaseInsensitiveAndFIFO(t *testing.T) {
+	// Case-insensitive presence detection
+	dir := t.TempDir()
+	for _, name := range []string{"LIBS", "Generated", "xcframeworks"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := inspectBuildDir(dir)
+	if !p.checked || !p.libs || !p.generated || !p.xcframeworks {
+		t.Fatalf("expected case-insensitive root presence, got %+v", p)
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+
+	// Non-searchable (0400) empty build directory must NOT skip probes (must report EACCES).
+	proj := t.TempDir()
+	buildDir := filepath.Join(proj, "mod", "build")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(buildDir, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(buildDir, 0o755) })
+	if p2 := inspectBuildDir(buildDir); p2.checked {
+		t.Fatalf("expected non-searchable build dir to fall back to direct probes")
+	}
+	avail := FindAvailableWithMetadata(proj, nil)
+	if avail.Metadata.ErrorCount == 0 {
+		t.Fatalf("expected EACCES errors from non-searchable build dir")
+	}
+}
+
+func TestParallelScanPreservesInterleavedWalkErrorOrder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod permission test requires non-root Unix")
+	}
+	project := t.TempDir()
+	aLibs := filepath.Join(project, "a", "build", "libs")
+	zDir := filepath.Join(project, "z")
+	if err := os.MkdirAll(aLibs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(zDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(aLibs, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(zDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(aLibs, 0o755)
+		_ = os.Chmod(zDir, 0o755)
+	})
+
+	avail := FindAvailableWithMetadata(project, nil)
+	if len(avail.Metadata.Errors) < 2 {
+		t.Fatalf("expected at least 2 errors, got %v", avail.Metadata.Errors)
+	}
+	if !strings.Contains(avail.Metadata.Errors[0], "a/build/libs") || !strings.Contains(avail.Metadata.Errors[1], "z") {
+		t.Fatalf("expected a/build/libs error before z walk error, got %v", avail.Metadata.Errors)
 	}
 }

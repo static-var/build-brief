@@ -1,25 +1,22 @@
 package artifacts
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
-func artifactWorkerCount(n int) int {
-	if n <= 1 {
-		return 1
-	}
+const maxInspectBuildDirEntries = 256
+
+func artifactWorkerLimit() int {
 	w := runtime.GOMAXPROCS(0)
 	if w > 8 {
 		w = 8
-	}
-	if w > n {
-		w = n
 	}
 	if w < 1 {
 		return 1
@@ -28,7 +25,7 @@ func artifactWorkerCount(n int) int {
 }
 
 func readDirUnsorted(path string) ([]fs.DirEntry, error) {
-	f, err := os.Open(path)
+	f, err := openDirOnly(path)
 	if err != nil {
 		return nil, err
 	}
@@ -47,8 +44,8 @@ func hasClassSuffix(name string) bool {
 	return strings.EqualFold(name[len(name)-len(".class"):], ".class")
 }
 
-// buildDirPresence reads the immediate children of buildDir once so callers
-// skip os.Stat probes on absent standard subdirectories.
+// buildDirPresence reads up to maxInspectBuildDirEntries immediate children of
+// buildDir once so callers skip os.Stat probes on absent standard subdirectories.
 type buildDirPresence struct {
 	checked       bool
 	outputs       bool
@@ -61,15 +58,35 @@ type buildDirPresence struct {
 	generated     bool
 }
 
+func (p buildDirPresence) allKnownPresent() bool {
+	return p.outputs && p.libs && p.distributions && p.bin && p.xcframeworks && p.classes && p.tmp && p.generated
+}
+
 func inspectBuildDir(buildDir string) buildDirPresence {
-	entries, err := readDirUnsorted(buildDir)
+	f, err := openDirOnly(buildDir)
 	if err != nil {
 		// Fall back to direct probes so error reporting remains exact.
 		return buildDirPresence{}
 	}
+	entries, readErr := f.ReadDir(maxInspectBuildDirEntries)
+	closeErr := f.Close()
+	if readErr != nil && readErr != io.EOF {
+		return buildDirPresence{}
+	}
+	if closeErr != nil {
+		return buildDirPresence{}
+	}
+	// Verify the directory is searchable (has execute/traverse permission)
+	// before negative pruning, so non-searchable Unix directories (e.g. 0400)
+	// still run direct probes and report EACCES. Avoid filepath.Join because
+	// Clean strips the trailing "/." component.
+	if _, err := os.Lstat(buildDir + string(os.PathSeparator) + "."); err != nil {
+		return buildDirPresence{}
+	}
+
 	p := buildDirPresence{checked: true}
 	for _, e := range entries {
-		switch e.Name() {
+		switch strings.ToLower(e.Name()) {
 		case "outputs":
 			p.outputs = true
 		case "libs":
@@ -78,7 +95,7 @@ func inspectBuildDir(buildDir string) buildDirPresence {
 			p.distributions = true
 		case "bin":
 			p.bin = true
-		case "XCFrameworks":
+		case "xcframeworks":
 			p.xcframeworks = true
 		case "classes":
 			p.classes = true
@@ -87,6 +104,11 @@ func inspectBuildDir(buildDir string) buildDirPresence {
 		case "generated":
 			p.generated = true
 		}
+	}
+	// If the directory hit the entry cap and some standard roots were not seen,
+	// fall back to direct probes rather than enumerating thousands of entries.
+	if readErr == nil && len(entries) == maxInspectBuildDirEntries && !p.allKnownPresent() {
+		return buildDirPresence{}
 	}
 	return p
 }
@@ -130,9 +152,10 @@ func joinSlash(prefix, name string) string {
 }
 
 // captureMatchingFilesFast walks rootDir unsorted without per-file filepath.Rel
-// or full-path ToLower allocations. Snapshot entry retainers are order-independent.
+// or full-path ToLower allocations. Uses Lstat on rootDir so symlinked roots
+// are ignored just like filepath.WalkDir.
 func captureMatchingFilesFast(rootDir, projectDir string, retainer *snapshotEntryRetainer, classOnly bool) {
-	info, err := os.Stat(rootDir)
+	info, err := os.Lstat(rootDir)
 	if err != nil || !info.IsDir() {
 		return
 	}
@@ -168,7 +191,7 @@ func captureMatchingFilesFast(rootDir, projectDir string, retainer *snapshotEntr
 }
 
 func countChangedFilesFast(rootDir, projectDir string, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry, classOnly bool) int {
-	info, err := os.Stat(rootDir)
+	info, err := os.Lstat(rootDir)
 	if err != nil || !info.IsDir() {
 		return 0
 	}
@@ -215,56 +238,68 @@ type capturedBuildResult struct {
 	meta      SnapshotMetadata
 }
 
-func captureBuildDirsParallel(buildDirs []string, projectDir string, snapshot *Snapshot) {
-	workers := artifactWorkerCount(len(buildDirs))
-	if workers == 1 {
-		artifactEntries := newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
-		classEntries := newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
-		codegenEntries := newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
-		for _, path := range buildDirs {
-			captureBuildDir(path, projectDir, artifactEntries, classEntries, codegenEntries)
-		}
+// captureWindow bounds in-flight build-dir captures to at most `limit` workers
+// and merges each result into snapshot retainers in lexical discovery order.
+type captureWindow struct {
+	projectDir      string
+	limit           int
+	active          []chan capturedBuildResult
+	artifactEntries *snapshotEntryRetainer
+	classEntries    *snapshotEntryRetainer
+	codegenEntries  *snapshotEntryRetainer
+}
+
+func newCaptureWindow(projectDir string, snapshot *Snapshot) *captureWindow {
+	return &captureWindow{
+		projectDir:      projectDir,
+		limit:           artifactWorkerLimit(),
+		artifactEntries: newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess),
+		classEntries:    newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess),
+		codegenEntries:  newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess),
+	}
+}
+
+func (w *captureWindow) submit(buildDir string) {
+	if w.limit <= 1 {
+		captureBuildDir(buildDir, w.projectDir, w.artifactEntries, w.classEntries, w.codegenEntries)
 		return
 	}
-
-	results := make([]capturedBuildResult, len(buildDirs))
-	jobs := make(chan int, len(buildDirs))
-	for i := range buildDirs {
-		jobs <- i
+	if len(w.active) >= w.limit {
+		w.drainOne()
 	}
-	close(jobs)
+	ch := make(chan capturedBuildResult, 1)
+	w.active = append(w.active, ch)
+	go func() {
+		res := capturedBuildResult{
+			artifacts: make(map[string]SnapshotEntry),
+			classes:   make(map[string]SnapshotEntry),
+			codegen:   make(map[string]SnapshotEntry),
+		}
+		aRet := newSnapshotEntryRetainer(res.artifacts, &res.meta.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
+		cRet := newSnapshotEntryRetainer(res.classes, &res.meta.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
+		gRet := newSnapshotEntryRetainer(res.codegen, &res.meta.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
+		captureBuildDir(buildDir, w.projectDir, aRet, cRet, gRet)
+		ch <- res
+	}()
+}
 
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				res := &results[idx]
-				res.artifacts = make(map[string]SnapshotEntry)
-				res.classes = make(map[string]SnapshotEntry)
-				res.codegen = make(map[string]SnapshotEntry)
-				aRet := newSnapshotEntryRetainer(res.artifacts, &res.meta.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
-				cRet := newSnapshotEntryRetainer(res.classes, &res.meta.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
-				gRet := newSnapshotEntryRetainer(res.codegen, &res.meta.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
-				captureBuildDir(buildDirs[idx], projectDir, aRet, cRet, gRet)
-			}
-		}()
-	}
-	wg.Wait()
+func (w *captureWindow) drainOne() {
+	res := <-w.active[0]
+	w.active[0] = nil
+	w.active = w.active[1:]
+	mergeRetainedEntries(w.artifactEntries, res.artifacts, res.meta.ArtifactEntries)
+	mergeRetainedEntries(w.classEntries, res.classes, res.meta.ClassEntries)
+	mergeRetainedEntries(w.codegenEntries, res.codegen, res.meta.CodegenEntries)
+}
 
-	artifactEntries := newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
-	classEntries := newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
-	codegenEntries := newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
-	for i := range results {
-		res := &results[i]
-		mergeRetainedEntries(artifactEntries, res.artifacts, res.meta.ArtifactEntries)
-		mergeRetainedEntries(classEntries, res.classes, res.meta.ClassEntries)
-		mergeRetainedEntries(codegenEntries, res.codegen, res.meta.CodegenEntries)
+func (w *captureWindow) finish() {
+	for len(w.active) > 0 {
+		w.drainOne()
 	}
 }
 
 func mergeRetainedEntries(dst *snapshotEntryRetainer, src map[string]SnapshotEntry, srcMeta SnapshotEntryMetadata) {
+	dst.metadata.partial = dst.metadata.partial || srcMeta.partial
 	if srcMeta.Truncated {
 		dst.metadata.Truncated = true
 	}
@@ -277,84 +312,141 @@ func mergeRetainedEntries(dst *snapshotEntryRetainer, src map[string]SnapshotEnt
 	}
 }
 
+type scannedBuildSlot struct {
+	walkErrPath string
+	walkErr     error
+	ch          chan scannedBuildResult
+}
+
 type scannedBuildResult struct {
 	collector    *artifactCollector
+	hints        []string
+	origHints    []string
 	classCount   int
 	codegenCount int
 }
 
-func scanBuildDirsParallel(buildDirs []string, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
-	workers := artifactWorkerCount(len(buildDirs))
-	if workers == 1 {
-		for _, path := range buildDirs {
-			scanBuildDir(path, projectDir, threshold, snapshot, collector, hints, classCount, codegenCount)
-		}
-		return
-	}
+// scanWindow bounds in-flight generated/available build-dir scans to at most
+// `limit` workers, interleaves project-walk errors at their exact discovery
+// position, isolates per-worker hint rewrites, and merges in lexical order.
+type scanWindow struct {
+	projectDir   string
+	limit        int
+	collector    *artifactCollector
+	hints        []string
+	classCount   *int
+	codegenCount *int
+	active       []scannedBuildSlot
+}
 
-	results := make([]scannedBuildResult, len(buildDirs))
-	jobs := make(chan int, len(buildDirs))
-	for i := range buildDirs {
-		jobs <- i
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				local := newArtifactCollector(projectDir)
-				var cc, gc int
-				scanBuildDir(buildDirs[idx], projectDir, threshold, snapshot, local, hints, &cc, &gc)
-				results[idx] = scannedBuildResult{collector: local, classCount: cc, codegenCount: gc}
-			}
-		}()
-	}
-	wg.Wait()
-
-	for i := range results {
-		res := &results[i]
-		*classCount += res.classCount
-		*codegenCount += res.codegenCount
-		mergeCollector(collector, res.collector)
+func newScanWindow(projectDir string, collector *artifactCollector, hints []string, classCount, codegenCount *int) *scanWindow {
+	return &scanWindow{
+		projectDir:   projectDir,
+		limit:        artifactWorkerLimit(),
+		collector:    collector,
+		hints:        hints,
+		classCount:   classCount,
+		codegenCount: codegenCount,
 	}
 }
 
-func scanAvailableBuildDirsParallel(buildDirs []string, projectDir string, collector *artifactCollector, hints []string) {
-	workers := artifactWorkerCount(len(buildDirs))
-	if workers == 1 {
-		for _, path := range buildDirs {
-			scanAvailableBuildDir(path, projectDir, collector, hints)
-		}
+func (w *scanWindow) submitWalkError(path string, err error) {
+	if w.limit <= 1 || len(w.active) == 0 {
+		w.collector.addError(path, err)
 		return
 	}
+	w.active = append(w.active, scannedBuildSlot{walkErrPath: path, walkErr: err})
+}
 
-	results := make([]*artifactCollector, len(buildDirs))
-	jobs := make(chan int, len(buildDirs))
-	for i := range buildDirs {
-		jobs <- i
+func (w *scanWindow) submitGenerated(buildDir string, threshold time.Time, snapshot Snapshot) {
+	if w.limit <= 1 {
+		scanBuildDir(buildDir, w.projectDir, threshold, snapshot, w.collector, w.hints, w.classCount, w.codegenCount)
+		return
 	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				local := newArtifactCollector(projectDir)
-				local.scope = collector.scope
-				scanAvailableBuildDir(buildDirs[idx], projectDir, local, hints)
-				results[idx] = local
-			}
-		}()
+	for w.inFlightCount() >= w.limit {
+		w.drainOne()
 	}
-	wg.Wait()
+	localHints := slices.Clone(w.hints)
+	origHints := slices.Clone(w.hints)
+	ch := make(chan scannedBuildResult, 1)
+	w.active = append(w.active, scannedBuildSlot{ch: ch})
+	go func() {
+		local := newArtifactCollector(w.projectDir)
+		var cc, gc int
+		scanBuildDir(buildDir, w.projectDir, threshold, snapshot, local, localHints, &cc, &gc)
+		ch <- scannedBuildResult{
+			collector:    local,
+			hints:        localHints,
+			origHints:    origHints,
+			classCount:   cc,
+			codegenCount: gc,
+		}
+	}()
+}
 
-	for _, local := range results {
-		mergeCollector(collector, local)
+func (w *scanWindow) submitAvailable(buildDir string) {
+	if w.limit <= 1 {
+		scanAvailableBuildDir(buildDir, w.projectDir, w.collector, w.hints)
+		return
+	}
+	for w.inFlightCount() >= w.limit {
+		w.drainOne()
+	}
+	localHints := slices.Clone(w.hints)
+	origHints := slices.Clone(w.hints)
+	scope := w.collector.scope
+	ch := make(chan scannedBuildResult, 1)
+	w.active = append(w.active, scannedBuildSlot{ch: ch})
+	go func() {
+		local := newArtifactCollector(w.projectDir)
+		local.scope = scope
+		scanAvailableBuildDir(buildDir, w.projectDir, local, localHints)
+		ch <- scannedBuildResult{
+			collector: local,
+			hints:     localHints,
+			origHints: origHints,
+		}
+	}()
+}
+
+func (w *scanWindow) inFlightCount() int {
+	n := 0
+	for _, s := range w.active {
+		if s.ch != nil {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *scanWindow) drainOne() {
+	slot := w.active[0]
+	w.active[0] = scannedBuildSlot{}
+	w.active = w.active[1:]
+	if slot.ch == nil {
+		w.collector.addError(slot.walkErrPath, slot.walkErr)
+		return
+	}
+	res := <-slot.ch
+	if w.classCount != nil {
+		*w.classCount += res.classCount
+	}
+	if w.codegenCount != nil {
+		*w.codegenCount += res.codegenCount
+	}
+	// Propagate any outer-bundle hint rewrites from setCoverage(..., false)
+	// in discovery order before merging coverage flags.
+	for i := range res.hints {
+		if res.hints[i] != res.origHints[i] {
+			w.hints[i] = res.hints[i]
+		}
+	}
+	mergeCollector(w.collector, res.collector)
+}
+
+func (w *scanWindow) finish() {
+	for len(w.active) > 0 {
+		w.drainOne()
 	}
 }
 
