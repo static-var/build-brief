@@ -210,6 +210,48 @@ func TestRecordRunScrubsDuplicateCommandFieldsAndPreservesHardLinkTarget(t *test
 	}
 }
 
+func TestHistoryRecoversAfterOversizedLine(t *testing.T) {
+	setTrackingEnv(t)
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := Record{Timestamp: time.Now(), Command: "gradle test", SavedTokens: 43}
+	line, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tail of the oversized line looks like valid JSON on its own.
+	history := strings.Repeat("x", 2<<20) + string(line) + "\n" + string(line) + "\n"
+	if err := os.WriteFile(path, []byte(history), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := LoadReport("", true); err != nil || report.Summary.TotalSaved != 43 {
+		t.Errorf("before compaction: saved %d, err %v", report.Summary.TotalSaved, err)
+	}
+	if err := RecordRun(record); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := LoadReport("", true); err != nil || report.Summary.TotalSaved != 86 {
+		t.Errorf("after compaction: saved %d, err %v", report.Summary.TotalSaved, err)
+	}
+}
+
+func TestRecordRunRejectsOversizedEncodedLine(t *testing.T) {
+	setTrackingEnv(t)
+	record := Record{Timestamp: time.Now(), Command: "gradle test"}
+	if err := RecordRun(record); err != nil {
+		t.Fatal(err)
+	}
+	record.RawLogPath = strings.Repeat("\\", 1<<19)
+	if err := RecordRun(record); err == nil {
+		t.Fatal("accepted a line larger than the reader limit after JSON escaping")
+	}
+	if report, err := LoadReport("", true); err != nil || report.Summary.TotalCommands != 1 {
+		t.Errorf("saved history changed: count %d, err %v", report.Summary.TotalCommands, err)
+	}
+}
+
 func TestRecordRunConcurrentAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)

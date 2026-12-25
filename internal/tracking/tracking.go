@@ -493,8 +493,7 @@ func loadRecords(path string) ([]Record, error) {
 	defer file.Close()
 
 	records := make([]Record, 0)
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner := historyScanner(file)
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {

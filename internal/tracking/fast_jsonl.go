@@ -19,10 +19,31 @@ import (
 )
 
 const (
+	maxHistoryLineBytes  = 1 << 20 // includes the trailing newline
 	reclaimCheckInterval = 50 * time.Millisecond
 	initialLockBackoff   = 1 * time.Millisecond
 	initialGuardBackoff  = 200 * time.Microsecond
 )
+
+func historyScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), maxHistoryLineBytes)
+	discard := false
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, line, err := bufio.ScanLines(data, atEOF)
+		if advance == 0 && len(data) == maxHistoryLineBytes {
+			// Skip the entire oversized record, including its final fragment.
+			discard = true
+			return len(data), nil, nil
+		}
+		if discard && advance > 0 {
+			discard = false
+			return advance, data[:0], nil
+		}
+		return advance, line, err
+	})
+	return scanner
+}
 
 // compactAndAppendRecord streams existing JSONL records into an atomic temp
 // file, passing already-clean, non-expired canonical lines through verbatim
@@ -61,12 +82,26 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 	}
 
 	buffer := bufio.NewWriterSize(file, 64*1024)
-	encoder := json.NewEncoder(buffer)
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	writeRecord := func(rec Record, existing bool) error {
+		encoded.Reset()
+		if err := encodeTrackingRecord(encoder, rec); err != nil {
+			return err
+		}
+		if encoded.Len() > maxHistoryLineBytes {
+			if existing {
+				return nil
+			}
+			return errors.New("encoded tracking record exceeds 1 MiB")
+		}
+		_, err := buffer.Write(encoded.Bytes())
+		return err
+	}
 	sanitize := commandLabels(gradle.SanitizeTrackingLine)
 
 	if inFile != nil {
-		scanner := bufio.NewScanner(inFile)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		scanner := historyScanner(inFile)
 		var rec Record
 		var tzOff int
 		var tzLoc *time.Location
@@ -91,7 +126,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 					continue
 				}
 				rec.Command = sanitized
-				if err := encodeTrackingRecord(encoder, rec); err != nil {
+				if err := writeRecord(rec, true); err != nil {
 					return err
 				}
 				continue
@@ -104,7 +139,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 				continue
 			}
 			rec.Command = sanitize(rec.Command)
-			if err := encodeTrackingRecord(encoder, rec); err != nil {
+			if err := writeRecord(rec, true); err != nil {
 				return err
 			}
 		}
@@ -117,7 +152,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		}
 	}
 
-	if err := encodeTrackingRecord(encoder, record); err != nil {
+	if err := writeRecord(record, false); err != nil {
 		return err
 	}
 	if err := buffer.Flush(); err != nil {
@@ -161,8 +196,7 @@ func loadReportStreaming(path, projectPath string, history bool) (Report, error)
 		recent = make([]Record, 0, recentLimit)
 	}
 
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner := historyScanner(file)
 	var rec Record
 	var tzOff int
 	var tzLoc *time.Location
