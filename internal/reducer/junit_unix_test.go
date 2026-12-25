@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"build-brief/internal/gradle"
 )
 
 func TestJUnitReportRejectsPipeWithoutWriter(t *testing.T) {
@@ -76,5 +78,37 @@ func TestJUnitCheckoutWithSymlinkBeforeParent(t *testing.T) {
 				t.Fatalf("wrong report: %q, %v", data, err)
 			}
 		})
+	}
+}
+
+func TestJUnitAbsoluteLinkKeepsCheckoutSpelling(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "real", "project")
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Dir(project), alias); err != nil {
+		t.Skip(err)
+	}
+	writeGeneratedFile(t, filepath.Join(project, "reports/result.xml"), "<testsuite/>")
+	results := filepath.Join(project, "app/build/test-results/test")
+	if err := os.MkdirAll(results, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(alias, "project/reports/result.xml")
+	if err := os.Symlink(target, filepath.Join(results, "TEST-Linked.xml")); err != nil {
+		t.Skip(err)
+	}
+	checkout, err := gradle.ResolveProjectDir(alias + "/project/app/..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := &checkoutRoot{}
+	defer roots.close()
+	got := selectJUnitReportFilesWithRoot(checkout, time.Now().Add(-time.Minute), false, analyzeSemanticInvocation([]string{"test"}), roots)
+	if len(got.files) != 1 || got.errorCount != 0 {
+		t.Fatalf("lost absolute report through checkout alias: %+v", got)
+	}
+	data, _, err := readJUnitReport(got.rootedFiles[got.files[0]], new(bytes.Buffer))
+	if err != nil || string(data) != "<testsuite/>" {
+		t.Fatalf("wrong report: %q, %v", data, err)
 	}
 }

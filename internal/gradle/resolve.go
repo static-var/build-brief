@@ -35,7 +35,7 @@ type StableArgsOptions struct {
 // ResolveProjectDir preserves the order of symlinks and parent steps on Unix.
 // filepath.Abs alone would clean "link/.." before following the link.
 func ResolveProjectDir(path string) (string, error) {
-	if filepath.Separator != '/' || !strings.Contains(path, "..") || !strings.Contains("/"+path+"/", "/../") {
+	if filepath.Separator != '/' {
 		return filepath.Abs(path)
 	}
 	if !filepath.IsAbs(path) {
@@ -44,6 +44,19 @@ func ResolveProjectDir(path string) (string, error) {
 			return "", err
 		}
 		path = wd + "/" + path
+	}
+	clean := filepath.Clean(path)
+	if !strings.Contains(path, "/../") && !strings.HasSuffix(path, "/..") {
+		return clean, nil
+	}
+	// Preserve the checkout spelling used by absolute report links when
+	// removing parent steps still selects the same directory.
+	actual, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if named, err := os.Stat(clean); err == nil && os.SameFile(actual, named) {
+		return clean, nil
 	}
 	return filepath.EvalSymlinks(path)
 }

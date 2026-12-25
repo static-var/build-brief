@@ -527,8 +527,20 @@ func TestResolveProjectThroughSymlinkBeforeParent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(base)
-	for _, path := range []string{"link/..", base + "/link/.."} {
+	alias := filepath.Join(base, "checkout")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveProjectDir(alias + "/app/.."); err != nil || got != alias {
+		t.Errorf("lost the verified checkout alias: %q, %v", got, err)
+	}
+	for _, path := range []string{"link/..", base + "/link/..", ""} {
+		if path == "" {
+			t.Chdir(project)
+			t.Setenv("PWD", base+"/link/..")
+		} else {
+			t.Chdir(base)
+		}
 		cmd, err := Resolve(path, "", "./gradlew")
 		if err != nil {
 			t.Fatal(err)
