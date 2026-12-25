@@ -29,27 +29,39 @@ func WalkFiles(path string, visit func(string, os.FileInfo)) {
 }
 
 func walkOpenedFiles(dir *os.File, visit func(string, os.FileInfo)) {
-	var walk func(*os.File, string, int)
-	walk = func(parent *os.File, prefix string, depth int) {
+	// Share the path buffer across frames, even beyond the OS path limit.
+	var path []byte
+	var walk func(*os.File, int)
+	walk = func(parent *os.File, depth int) {
 		defer func() {
 			if parent != nil {
 				parent.Close()
 			}
 		}()
-		entries, _ := parent.Readdir(-1)
-		for _, info := range entries {
-			if info.Mode()&os.ModeSymlink != 0 {
-				continue
+		prefix := len(path)
+		var children []os.FileInfo
+		for {
+			entries, err := parent.Readdir(128)
+			for _, info := range entries {
+				if info.IsDir() {
+					children = append(children, info)
+				} else if info.Mode()&os.ModeSymlink == 0 {
+					path = append(path[:prefix], info.Name()...)
+					visit(string(path), info)
+				}
 			}
+			if err != nil {
+				break
+			}
+		}
+		for i, info := range children {
+			children[i] = nil
 			name := info.Name()
-			if !info.IsDir() {
-				visit(prefix+name, info)
-				continue
-			}
-			childPath := prefix + name + "/"
+			path = append(path[:prefix], name...)
+			path = append(path, '/')
 			var child *os.File
 			if parent == nil {
-				child = reopenWalkDir(dir, childPath, info)
+				child = reopenWalkDir(dir, string(path), info)
 			} else {
 				child, _ = openChildDir(parent, name)
 			}
@@ -62,10 +74,10 @@ func walkOpenedFiles(dir *os.File, visit func(string, os.FileInfo)) {
 				parent.Close()
 				parent = nil
 			}
-			walk(child, childPath, depth+1)
+			walk(child, depth+1)
 		}
 	}
-	walk(dir, "", 0)
+	walk(dir, 0)
 }
 
 func reopenWalkDir(root *os.File, path string, expected os.FileInfo) *os.File {
