@@ -152,18 +152,26 @@ func junitCheckoutPrefix(dir, target string) string {
 		}
 		return target[:len(prefix)]
 	}
-	rest := strings.TrimLeft(target, "/")
+	rest := skipJUnitSeparators(target)
 	for part := range strings.SplitSeq(dir, "/") {
-		if part == "" {
+		if part == "" || part == "." {
 			continue
 		}
 		name, next, ok := strings.Cut(rest, "/")
 		if !ok || name != part {
 			return ""
 		}
-		rest = strings.TrimLeft(next, "/")
+		rest = skipJUnitSeparators(next)
 	}
 	return target[:len(target)-len(rest)]
+}
+
+func skipJUnitSeparators(path string) string {
+	path = strings.TrimLeft(path, "/")
+	for strings.HasPrefix(path, "./") {
+		path = strings.TrimLeft(path[2:], "/")
+	}
+	return path
 }
 
 func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, error) {
