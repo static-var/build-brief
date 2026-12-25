@@ -67,3 +67,24 @@ func TestHintsKeepProjectAndBundleIdentity(t *testing.T) {
 		t.Fatal("read file from replacement project")
 	}
 }
+
+func TestMixedProjectScanDiscardsBothSetsOfArtifacts(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	writeFile(t, filepath.Join(project, "old.jar"), "jar")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(project, "build", "libs", "new.jar"), "jar")
+	scanAvailableBuildDir(filepath.Join(project, "build"), project, c, nil)
+	addAvailableHintArtifact(filepath.Join(project, "old.jar"), project, c)
+	if len(c.artifacts) != 2 {
+		t.Fatalf("expected both lookups before validation, got %v", c.artifacts)
+	}
+	meta := c.finishScan()
+	if len(c.artifacts) != 0 || !meta.Truncated || meta.ErrorCount != 1 || meta.Discovered != 0 || meta.Reported != 0 {
+		t.Fatalf("mixed scan escaped validation: %+v %+v", c.artifacts, meta)
+	}
+}

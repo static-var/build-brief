@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"build-brief/internal/fsutil"
 )
 
 const (
@@ -102,6 +104,7 @@ type claimedHint struct {
 
 type artifactCollector struct {
 	hintRoot     *os.Root
+	rootChanged  bool
 	artifacts    []Artifact
 	projectDir   string
 	scope        []string
@@ -261,7 +264,7 @@ func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) 
 		if claimed.path == path {
 			return false
 		}
-		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && os.SameFile(claimed.info, info) {
+		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && fsutil.SameFile(claimed.info, info) {
 			return false
 		}
 	}
@@ -569,7 +572,10 @@ func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot 
 		addHintArtifact(hint, projectDir, threshold, snapshot, collector)
 	}
 
-	metadata := collector.finish()
+	metadata := collector.finishScan()
+	if collector.rootChanged {
+		return GeneratedResult{Metadata: metadata}
+	}
 	return GeneratedResult{
 		Artifacts:    collector.artifacts,
 		ClassCount:   classCount,
@@ -622,7 +628,7 @@ func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes [
 		addAvailableHintArtifact(hint, projectDir, collector)
 	}
 
-	metadata := collector.finish()
+	metadata := collector.finishScan()
 	return AvailableResult{Artifacts: collector.artifacts, Metadata: metadata}
 }
 
