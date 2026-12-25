@@ -1019,6 +1019,17 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 }
 
 func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []string, visit func(string, fs.DirEntry) error) {
+	if collector.linkedBuild != nil {
+		dir, err := collector.openOutputDirectory(rootDir)
+		if dir == nil {
+			collector.setCoverage(rootDir, hints, false)
+			collector.addError(rootDir, err)
+			return
+		}
+		defer dir.close()
+		walkArtifactEntries(rootDir, collector, hints, dir, visit)
+		return
+	}
 	info, err := os.Stat(rootDir)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -1030,9 +1041,13 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 		return
 	}
 
+	walkArtifactEntries(rootDir, collector, hints, nil, visit)
+}
+
+func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, dir *directHint, visit func(string, fs.DirEntry) error) {
 	collector.setCoverage(rootDir, hints, true)
 	var partialDirs []string
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	walkEntry := func(path string, entry fs.DirEntry, walkErr error) error {
 		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
 			partialDirs = partialDirs[:len(partialDirs)-1]
 		}
@@ -1056,7 +1071,13 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 				collector.setCoverage(path, hints, true)
 			}
 		}
-		pinned, err := collector.rootedEntry(path, entry)
+		var pinned *rootedArtifactEntry
+		var err error
+		if dir == nil {
+			pinned, err = collector.rootedEntry(path, entry)
+		} else if entry.IsDir() {
+			pinned, err = dir.openedBundle(rootDir, path, entry)
+		}
 		if err != nil {
 			collector.setCoverage(path, hints, false)
 			collector.addError(rootDir, err)
@@ -1074,7 +1095,12 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 			collector.keepOuterBundle(path, entry, hints)
 		}
 		return err
-	})
+	}
+	if dir != nil {
+		_ = dir.walkDir(rootDir, walkEntry)
+	} else {
+		_ = filepath.WalkDir(rootDir, walkEntry)
+	}
 }
 
 // A scoped hint can use another spelling of a directory the walk pruned.

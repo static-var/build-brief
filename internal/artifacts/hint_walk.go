@@ -99,3 +99,20 @@ func openBundleDirectory(parent *os.Root, name string, expected fs.FileInfo) (*o
 	}
 	return nil, fs.ErrPermission
 }
+
+func (h *directHint) openedBundle(base, path string, entry fs.DirEntry) (*rootedArtifactEntry, error) {
+	if _, ok := artifactKind(entry.Name(), true); !ok {
+		return nil, nil
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := entry.Info()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := openBundleDirectory(h.root, rel, info)
+	bundle := &directHint{root: dir, info: info, openErr: err}
+	return &rootedArtifactEntry{hintEntry{entry, entry.Name()}, bundle}, nil
+}

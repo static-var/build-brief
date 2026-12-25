@@ -574,7 +574,8 @@ func TestBuildKeepsBoundOutputLinks(t *testing.T) {
 	project := t.TempDir()
 	selected := filepath.Join(project, "real")
 	writeFile(t, filepath.Join(selected, "first/apk/app.apk"), "apk")
-	writeFile(t, filepath.Join(selected, "other/apk/app.apk"), "replacement")
+	writeFile(t, filepath.Join(selected, "first/apk/Lib.framework/Lib"), "binary")
+	writeFile(t, filepath.Join(selected, "other/apk/replacement.apk"), "replacement")
 	build := filepath.Join(project, "build")
 	if err := os.Symlink("real", build); err != nil {
 		t.Skip(err)
@@ -611,6 +612,15 @@ func TestBuildKeepsBoundOutputLinks(t *testing.T) {
 	}
 	if _, _, err := c.artifactLocation(filepath.Join(build, "tmp/kotlin-classes")); !os.IsNotExist(err) {
 		t.Errorf("lost original lookup failure: %v", err)
+	}
+
+	output := filepath.Join(build, "outputs/apk")
+	hint := filepath.Join(output, "app.apk")
+	scanArtifactRoot(output, project, time.Time{}, Snapshot{}, c, []string{hint})
+	if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "APK", "build/outputs/apk/app.apk") ||
+		!containsArtifact(c.artifacts, "FRAMEWORK", "build/outputs/apk/Lib.framework") ||
+		!c.isHintCoveredExact(hint) || c.metadata.ErrorCount != 0 {
+		t.Fatalf("scan after retargeting outputs: %+v, coverage %v, errors %v", c.artifacts, c.coveredHints, c.metadata.Errors)
 	}
 }
 
