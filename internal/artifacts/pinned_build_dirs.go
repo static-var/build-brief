@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,9 +16,20 @@ func (c *artifactCollector) walkBuildDirs(visit func(string, error)) {
 		walkBuildDirs(c.projectDir, visit)
 		return
 	}
-	var walk func(string)
-	walk = func(rel string) {
-		children, err := fsutil.ReadPinnedDir(c.hintRoot, rel)
+	var walk func(*os.File, string, int)
+	walk = func(parent *os.File, rel string, depth int) {
+		dir, err := fsutil.OpenPinnedDir(c.hintRoot, parent, rel)
+		if err != nil {
+			visit(filepath.Join(c.projectDir, rel), err)
+			return
+		}
+		children, err := dir.ReadDir(-1)
+		if depth >= 16 {
+			dir.Close()
+			dir = nil
+		} else {
+			defer dir.Close()
+		}
 		if err != nil {
 			visit(filepath.Join(c.projectDir, rel), err)
 		}
@@ -33,7 +45,7 @@ func (c *artifactCollector) walkBuildDirs(visit func(string, error)) {
 			if child.Name() == "build" {
 				visit(filepath.Join(c.projectDir, next), nil)
 			} else {
-				walk(next)
+				walk(dir, next, depth+1)
 			}
 		}
 	}
@@ -46,6 +58,6 @@ func (c *artifactCollector) walkBuildDirs(visit func(string, error)) {
 	if root.Name() == "build" {
 		visit(c.projectDir, nil)
 	} else if !ShouldSkipDir(root) {
-		walk(".")
+		walk(nil, ".", 0)
 	}
 }

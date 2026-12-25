@@ -35,11 +35,10 @@ func WalkConfinedFiles(project *os.Root, rel string, visit func(string, os.FileI
 				walkRootedFiles(project, filepath.Join(rel, childPath), childPath, visit)
 				continue
 			}
-			fd, err := openatUnixNoEINTR(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+			child, err := openChildDir(parent, name)
 			if err != nil {
 				continue
 			}
-			child := os.NewFile(uintptr(fd), name)
 			walk(child, childPath, depth+1)
 			child.Close()
 		}
