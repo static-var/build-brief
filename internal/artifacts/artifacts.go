@@ -102,6 +102,7 @@ type claimedHint struct {
 
 type artifactCollector struct {
 	available    *artifactCollector // bounded, scoped fallback for an unchanged build
+	linkedBuild  *linkedBuildRoot
 	hintRoot     *os.Root
 	rootChanged  bool
 	artifacts    []Artifact
@@ -1046,6 +1047,9 @@ func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *s
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
+	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+		defer closeLink()
+	}
 	for _, root := range artifactRoots {
 		scanArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, threshold, snapshot, collector, hints)
 	}
@@ -1061,6 +1065,9 @@ func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Sna
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
+	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+		defer closeLink()
+	}
 	for _, root := range artifactRoots {
 		scanAvailableArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, collector, hints)
 	}
@@ -1129,7 +1136,7 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 		}
 		pinned, err := collector.rootedEntry(path, entry)
 		if err != nil {
-			collector.addError(path, err)
+			collector.addError(rootDir, err)
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
