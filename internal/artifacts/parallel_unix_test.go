@@ -4,15 +4,16 @@ package artifacts
 
 import (
 	"path/filepath"
-	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"build-brief/internal/fsutil"
 )
 
 func TestReadDirUnsortedRejectsFIFOWithoutBlocking(t *testing.T) {
 	fifoPath := filepath.Join(t.TempDir(), "fake-build")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fsutil.ReadDirUnsorted(fifoPath); err == nil {
