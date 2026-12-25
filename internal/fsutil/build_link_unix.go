@@ -29,7 +29,7 @@ func OpenRelativeBuildTarget(project *os.Root, parent, target string) (*os.Root,
 	defer handle.Close()
 	r, err := os.OpenRoot("/dev/fd/" + strconv.Itoa(fd))
 	if err != nil {
-		return reopenWithoutFDPath(project, filepath.Join(parent, target), handle)
+		return reopenWithoutFDPath(project, parent+"/"+target, handle)
 	}
 	if err := verifyRoot(r, fd); err != nil {
 		r.Close()
