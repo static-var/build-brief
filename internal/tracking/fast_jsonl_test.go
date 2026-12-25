@@ -497,14 +497,36 @@ func TestRecordRunConcurrentAndPermissions(t *testing.T) {
 }
 
 func TestExpandedHistoryRetainsQuotedTestFilter(t *testing.T) {
+	for _, command := range []string{`gradle --tests 'Some  Test'`, `gradle --tests "Some'  Test"`} {
+		t.Run(command, func(t *testing.T) {
+			checkExpandedHistory(t, command, "gradle --tests Some Test")
+		})
+	}
+}
+
+func TestExpandedHistoryAcceptsEmptyPropertyValues(t *testing.T) {
+	for _, flag := range []string{"--project-prop=", "--system-prop="} {
+		t.Run(flag, func(t *testing.T) {
+			command := "v2:gradle" + strings.Repeat(" "+flag, 256)
+			want := "gradle" + strings.Repeat(" "+flag+"<redacted>", 256)
+			checkExpandedHistory(t, command, want)
+		})
+	}
+}
+
+func checkExpandedHistory(t *testing.T, command, want string) {
+	t.Helper()
 	setTrackingEnv(t)
 	path, err := dbPath()
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	line := fmt.Sprintf(`{"timestamp":%q,"project_path":"%s","command":"gradle --tests 'Some  Test'","saved_tokens":33}`, now.Format(time.RFC3339Nano), strings.Repeat("<", 200*1024))
-	if err := os.WriteFile(path, []byte(line+"\n"), 0600); err != nil {
+	prefix := fmt.Sprintf(`{"timestamp":%q,"command":%q,"saved_tokens":33,"project_path":"<`, now.Format(time.RFC3339Nano), command)
+	const suffix = `"}` + "\n"
+	// Fill the legacy line to the exact limit before sanitization and JSON escaping.
+	line := prefix + strings.Repeat("x", maxNewRecordBytes-len(prefix)-len(suffix)) + suffix
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 {
@@ -514,6 +536,10 @@ func TestExpandedHistoryRetainsQuotedTestFilter(t *testing.T) {
 		report, err := LoadReport("", false)
 		if err != nil || report.Summary.TotalCommands != i+2 || report.Summary.TotalSaved != 33 {
 			t.Fatalf("legacy row lost after write %d: %+v, %v", i+1, report.Summary, err)
+		}
+		buckets := report.Summary.ByCommand
+		if len(buckets) != 2 || buckets[0].Command != want || buckets[0].SavedTokens != 33 {
+			t.Fatalf("incorrect command attribution after write %d: %+v", i+1, buckets)
 		}
 	}
 }

@@ -59,10 +59,29 @@ func isValidExpandedRecord(rawLine []byte, rec Record) bool {
 func minPreMigrationPayloadBytes(rec Record) int {
 	cmd := strings.TrimPrefix(rec.Command, "v2:")
 	minCmd := minJSONStringBytes(cmd) - 9*strings.Count(cmd, "<redacted>")
+	// Long property flags can have an empty suffix, so all ten bytes are new.
+	for arg := range strings.SplitSeq(cmd, " ") {
+		if arg == "--project-prop=<redacted>" || arg == "--system-prop=<redacted>" {
+			minCmd--
+		}
+	}
 	if minCmd < 0 {
 		minCmd = 0
 	}
 	return minJSONStringBytes(rec.ProjectPath) + minCmd + minJSONStringBytes(rec.Mode) + minJSONStringBytes(rec.RawLogPath)
+}
+
+func stableMigratedCommand(command string) string {
+	// Flattening quoted arguments can expose more quotes and whitespace.
+	const maxPasses = 8
+	for range maxPasses {
+		next := gradle.SanitizeTrackingLine(command)
+		if next == command {
+			return command
+		}
+		command = next
+	}
+	return gradle.SanitizeTrackingLine("<redacted legacy command>")
 }
 
 // Count escapes required by JSON, excluding the encoder's optional HTML escapes.
@@ -146,12 +165,8 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 			return err
 		}
 		if encoded.Len() > maxNewRecordBytes && limit > maxNewRecordBytes {
-			// Flattening quoted arguments can expose additional whitespace.
-			if next := gradle.SanitizeTrackingLine(rec.Command); next != rec.Command {
+			if next := stableMigratedCommand(rec.Command); next != rec.Command {
 				rec.Command = next
-				if gradle.SanitizeTrackingLine(next) != next {
-					rec.Command = gradle.SanitizeTrackingLine("<redacted legacy command>")
-				}
 				encoded.Reset()
 				if err := encodeTrackingRecord(encoder, rec); err != nil {
 					return err
