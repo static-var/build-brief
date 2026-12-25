@@ -32,8 +32,24 @@ type StableArgsOptions struct {
 	GradleUserHome string
 }
 
+// ResolveProjectDir preserves the order of symlinks and parent steps on Unix.
+// filepath.Abs alone would clean "link/.." before following the link.
+func ResolveProjectDir(path string) (string, error) {
+	if filepath.Separator != '/' || !strings.Contains(path, "..") || !strings.Contains("/"+path+"/", "/../") {
+		return filepath.Abs(path)
+	}
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = wd + "/" + path
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 func Resolve(projectDir, explicitPath, invocation string) (Command, error) {
-	absProjectDir, err := filepath.Abs(projectDir)
+	absProjectDir, err := ResolveProjectDir(projectDir)
 	if err != nil {
 		return Command{}, fmt.Errorf("resolve project directory: %w", err)
 	}

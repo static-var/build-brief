@@ -509,3 +509,39 @@ func TestResolveExplicitGradleRelativePathUsesCurrentWorkingDirectory(t *testing
 		t.Fatalf("expected project dir %q, got %q", projectDir, command.ProjectDir)
 	}
 }
+
+func TestResolveProjectThroughSymlinkBeforeParent(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("Unix path resolution")
+	}
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	if err := os.MkdirAll(filepath.Join(project, "app"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("project/app", filepath.Join(base, "link")); err != nil {
+		t.Skip(err)
+	}
+	for _, dir := range []string{base, project} {
+		if err := os.WriteFile(filepath.Join(dir, "gradlew"), []byte("#!/bin/sh\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(base)
+	for _, path := range []string{"link/..", base + "/link/.."} {
+		cmd, err := Resolve(path, "", "./gradlew")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for got, want := range map[string]string{cmd.ProjectDir: project, cmd.Executable: filepath.Join(project, "gradlew")} {
+			info, err := os.Stat(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected, err := os.Stat(want)
+			if err != nil || !filepath.IsAbs(got) || !os.SameFile(info, expected) {
+				t.Errorf("got %q for %q, want %q", got, path, want)
+			}
+		}
+	}
+}

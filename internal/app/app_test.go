@@ -1342,3 +1342,20 @@ func TestRunDoctorGradleDirectoryFails(t *testing.T) {
 		t.Fatalf("expected gradle resolution failure, got %q", stdout.String())
 	}
 }
+
+func TestRunBuildConfigThroughSymlinkBeforeParent(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("Unix path resolution")
+	}
+	project, aliases := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, "app"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(project, "app"), filepath.Join(aliases, "link")); err != nil {
+		t.Skip(err)
+	}
+	writeAppConfig(t, filepath.Join(project, "custom.json"), validAppConfig)
+	writeAppConfig(t, filepath.Join(aliases, "custom.json"), invalidAppConfig)
+	code, stdout, stderr := runAppBuild(t, "--project-dir", aliases+"/link/..", "--config", "custom.json")
+	assertAppBuildConfigResult(t, code, stdout, stderr)
+}

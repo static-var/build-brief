@@ -92,13 +92,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 2
 	}
 
-	if opts.ProjectDir == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			fmt.Fprintf(stderr, "build-brief: resolve project directory: %v\n", err)
-			return 1
-		}
-		opts.ProjectDir = wd
+	opts.ProjectDir, err = gradle.ResolveProjectDir(opts.ProjectDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "build-brief: resolve project directory: %v\n", err)
+		return 1
 	}
 
 	cfg, _, err := config.Load(opts.ProjectDir, opts.ConfigPath)
