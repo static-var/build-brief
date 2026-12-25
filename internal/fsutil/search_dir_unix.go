@@ -85,22 +85,15 @@ func (d *SearchDirectory) openDir(rel string, access int) (*os.File, error) {
 	parent := d.dir
 	for rest := rel; ; {
 		name, next, more := strings.Cut(rest, "/")
-		flags := access
-		if more {
-			flags = dirSearchFlag
-		}
 		var child *os.File
 		var err error
-		if parent == d.dir && d.name != "" {
+		switch {
+		case parent == d.dir && d.name != "":
 			child, err = d.openVerifiedChild(name)
-		} else {
-			child, err = openChildDirWithAccess(parent, name, flags)
-		}
-		if more && (err == unix.ELOOP || err == unix.ENOTDIR) {
-			// Some kernels report ENOTDIR for a no-follow open of a link.
-			if err != unix.ENOTDIR || !nonDirectory(parent, name) {
-				err = os.ErrPermission
-			}
+		case more:
+			child, err = openSearchParent(parent, name)
+		default:
+			child, err = openChildDirWithAccess(parent, name, access)
 		}
 		if parent != d.dir {
 			parent.Close()
@@ -112,10 +105,30 @@ func (d *SearchDirectory) openDir(rel string, access int) (*os.File, error) {
 	}
 }
 
-func nonDirectory(parent *os.File, name string) bool {
-	st, err := searchStatAt(parent, name)
-	kind := st.Mode & unix.S_IFMT
-	return err == nil && kind != unix.S_IFDIR && kind != unix.S_IFLNK
+// Only the first no-follow lookup can establish absence. A failed
+// directory open must not be downgraded by looking up the name again.
+func openSearchParent(parent *os.File, name string) (*os.File, error) {
+	expected, err := searchStatAt(parent, name)
+	if err != nil {
+		return nil, err
+	}
+	switch expected.Mode & unix.S_IFMT {
+	case unix.S_IFLNK:
+		return nil, os.ErrPermission
+	case unix.S_IFDIR:
+	default:
+		return nil, unix.ENOTDIR
+	}
+	child, err := openChildDirWithAccess(parent, name, dirSearchFlag)
+	if err != nil {
+		return nil, os.ErrPermission
+	}
+	info, err := child.Stat()
+	if err != nil || verifyIdentity(info, &expected) != nil {
+		child.Close()
+		return nil, os.ErrPermission
+	}
+	return child, nil
 }
 
 func (d *SearchDirectory) openVerifiedChild(name string) (*os.File, error) {
