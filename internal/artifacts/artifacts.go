@@ -103,6 +103,7 @@ type claimedHint struct {
 type artifactCollector struct {
 	linkedBuild  *linkedBuildRoot
 	hintRoot     *os.Root
+	hintAlias    string
 	rootChanged  bool
 	artifacts    []Artifact
 	projectDir   string

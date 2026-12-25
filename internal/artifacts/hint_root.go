@@ -37,6 +37,7 @@ type rootedArtifactEntry struct {
 }
 
 type linkedBuildRoot struct {
+	aliases     []string
 	projectPath string
 	dir         string
 	root        *os.Root
@@ -56,7 +57,7 @@ func (c *artifactCollector) bindBuildLink(buildDir string) func() {
 	if err != nil {
 		return nil
 	}
-	link, err := openBuildLink(c.hintRoot, rel, target)
+	link, err := c.openBuildLink(rel, target)
 	if err != nil {
 		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
 			c.addError(buildDir, errors.New("could not verify linked build directory"))
@@ -72,7 +73,8 @@ func (c *artifactCollector) bindBuildLink(buildDir string) func() {
 }
 
 // Resolve the link text once. The build link itself can change mid-scan.
-func openBuildLink(project *os.Root, rel, target string) (*linkedBuildRoot, error) {
+func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
+	project := c.hintRoot
 	parent := filepath.Dir(rel)
 	sep := string(filepath.Separator)
 	name := target
@@ -108,12 +110,41 @@ func openBuildLink(project *os.Root, rel, target string) (*linkedBuildRoot, erro
 		return nil, fs.ErrPermission
 	}
 	link := &linkedBuildRoot{root: dir}
-	// A checkout alias can spell a local target as external or vice versa.
-	// Use the checkout for sibling aliases only after checking the identity.
-	if local, ok := directoryWithin(project, target); ok && sameDirectory(project, local, dir) {
-		link.projectPath = local
+	// Only the explicit build link can select a separate output volume.
+	// Record its verified names before processing any output aliases.
+	real, _ := filepath.EvalSymlinks(target)
+	via, _ := os.Readlink(target)
+	for _, candidate := range []string{real, filepath.Clean(target), via} {
+		if !filepath.IsAbs(candidate) {
+			continue
+		}
+		if link.projectPath == "" {
+			if local, ok := localAlias(candidate, project.Name(), c.hintAlias); ok && sameDirectory(project, local, dir) {
+				link.projectPath = local
+			}
+		}
+		if matchesRoot(dir, candidate) {
+			link.aliases = append(link.aliases, candidate)
+		}
 	}
 	return link, nil
+}
+
+func matchesRoot(root *os.Root, path string) bool {
+	actual, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	expected, err := root.Stat(".")
+	return err == nil && os.SameFile(expected, actual)
+}
+
+func resolvedRootName(root *os.Root, name string) string {
+	resolved, err := filepath.EvalSymlinks(name)
+	if err == nil && matchesRoot(root, resolved) {
+		return resolved
+	}
+	return ""
 }
 
 func sameDirectory(parent *os.Root, rel string, dir *os.Root) bool {
@@ -125,39 +156,23 @@ func sameDirectory(parent *os.Root, rel string, dir *os.Root) bool {
 	return err == nil && os.SameFile(info, actual)
 }
 
-// Match an absolute alias to the actual root, including a root opened via
-// /dev/fd whose Name is unrelated to the build's path on disk.
-func directoryWithin(root *os.Root, target string) (string, bool) {
-	if rel, err := filepath.Rel(root.Name(), target); err == nil && filepath.IsLocal(rel) && !strings.HasPrefix(root.Name(), "/dev/fd/") {
-		if info, err := root.Stat(rel); err == nil && info.IsDir() {
+// Only compare path components here. An absolute target from a hint must
+// never trigger a filesystem lookup outside the selected directory.
+func localAlias(target string, bases ...string) (string, bool) {
+	if !filepath.IsAbs(target) || filepath.Clean(target) != target {
+		return "", false
+	}
+	for _, base := range bases {
+		if base == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(base, target); err == nil && filepath.IsLocal(rel) {
 			return rel, true
 		}
 	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", false
-	}
-	pinned, err := root.Stat(".")
-	if err != nil {
-		return "", false
-	}
-	for parent := resolved; ; parent = filepath.Dir(parent) {
-		info, err := os.Stat(parent)
-		if err != nil {
-			return "", false
-		}
-		if os.SameFile(pinned, info) {
-			rel, err := filepath.Rel(parent, resolved)
-			return rel, err == nil && filepath.IsLocal(rel)
-		}
-		if parent == filepath.Dir(parent) {
-			return "", false
-		}
-	}
+	return "", false
 }
 
-// Keep the full checkout available to links between sibling output folders.
-// Only an external build uses its own directory as the lookup boundary.
 func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, error) {
 	base := c.projectDir
 	link := c.linkedBuild
@@ -171,10 +186,40 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 	if link == nil {
 		return c.hintRoot, rel, nil
 	}
-	if link.projectPath != "" && sameDirectory(c.hintRoot, link.projectPath, link.root) {
-		return c.hintRoot, filepath.Join(link.projectPath, rel), nil
+
+	// Only intermediate output directories (outputs/apk, tmp/kotlin-classes)
+	// can redirect a standard lookup. Read the link from the selected build.
+	first, rest, found := strings.Cut(rel, string(filepath.Separator))
+	if !found || first != "outputs" && first != "tmp" {
+		return link.root, rel, nil
 	}
-	return link.root, rel, nil
+	target, err := link.root.Readlink(first)
+	if err != nil {
+		return link.root, rel, nil
+	}
+	if local, ok := localAlias(target, link.aliases...); ok {
+		return link.root, filepath.Join(local, rest), nil
+	}
+	if link.projectPath == "" || filepath.IsLocal(target) {
+		return link.root, rel, nil
+	}
+	var local string
+	if filepath.IsAbs(target) {
+		var ok bool
+		local, ok = localAlias(target, c.hintRoot.Name(), c.hintAlias)
+		if !ok {
+			return nil, "", fs.ErrPermission
+		}
+	} else {
+		local = filepath.Join(link.projectPath, target)
+		if !filepath.IsLocal(local) {
+			return nil, "", fs.ErrPermission
+		}
+	}
+	if within, err := filepath.Rel(link.projectPath, local); err == nil && filepath.IsLocal(within) {
+		return link.root, filepath.Join(within, rest), nil
+	}
+	return c.hintRoot, filepath.Join(local, rest), nil
 }
 
 func (c *artifactCollector) addWalkError(rootDir, path string, err error) {
@@ -202,7 +247,7 @@ func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rooted
 	if err != nil {
 		return nil, err
 	}
-	h := openRootedArtifact(root, rel)
+	h := c.openRootedArtifact(root, rel)
 	if h == nil {
 		return nil, errors.New("could not verify artifact in the selected project")
 	}
@@ -217,6 +262,9 @@ func (c *artifactCollector) pinHints() {
 	project, err := filepath.Abs(c.projectDir)
 	if err == nil {
 		c.hintRoot, err = os.OpenRoot(project)
+		if err == nil {
+			c.hintAlias = resolvedRootName(c.hintRoot, project)
+		}
 	}
 	if err != nil {
 		c.addError(c.projectDir, err)
@@ -258,13 +306,13 @@ func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil
 	}
-	return openRootedArtifact(root, rel)
+	return c.openRootedArtifact(root, rel)
 }
 
-func statRootedOutput(root *os.Root, rel string) (string, fs.FileInfo, error) {
+func (c *artifactCollector) statRootedOutput(root *os.Root, rel string) (string, fs.FileInfo, error) {
 	info, err := root.Lstat(rel)
 	for hops := 0; err != nil && !os.IsNotExist(err) && hops < 40; hops++ {
-		next, ok := rewriteAbsoluteAlias(root, rel)
+		next, ok := c.rewriteAbsoluteAlias(root, rel)
 		if !ok || next == rel {
 			break
 		}
@@ -274,8 +322,8 @@ func statRootedOutput(root *os.Root, rel string) (string, fs.FileInfo, error) {
 	return rel, info, err
 }
 
-func openRootedArtifact(root *os.Root, rel string) *directHint {
-	rel, info, err := statRootedOutput(root, rel)
+func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) *directHint {
+	rel, info, err := c.statRootedOutput(root, rel)
 	if errors.Is(err, fs.ErrPermission) {
 		if _, bundle := artifactKind(filepath.Base(rel), true); bundle {
 			dir, dirErr := fsutil.OpenConfinedDirectory(root, rel)
@@ -303,7 +351,7 @@ func openRootedArtifact(root *os.Root, rel string) *directHint {
 
 // os.Root rejects absolute links. Translate one verified local target at a
 // time, leaving all subsequent lookups relative to the same project handle.
-func rewriteAbsoluteAlias(root *os.Root, rel string) (string, bool) {
+func (c *artifactCollector) rewriteAbsoluteAlias(root *os.Root, rel string) (string, bool) {
 	for i := range rel {
 		if rel[i] != filepath.Separator {
 			continue
@@ -312,14 +360,17 @@ func rewriteAbsoluteAlias(root *os.Root, rel string) (string, bool) {
 		if err != nil || !filepath.IsAbs(target) {
 			continue
 		}
-		if filepath.Clean(target) != target {
-			break
+		var local string
+		var ok bool
+		if root == c.hintRoot {
+			local, ok = localAlias(target, root.Name(), c.hintAlias)
+		} else if link := c.linkedBuild; link != nil && root == link.root {
+			local, ok = localAlias(target, link.aliases...)
 		}
-		local, ok := directoryWithin(root, target)
-		if !ok {
-			break
+		if ok {
+			return filepath.Join(local, rel[i+1:]), true
 		}
-		return filepath.Join(local, rel[i+1:]), true
+		break
 	}
 	return "", false
 }
