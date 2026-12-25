@@ -30,30 +30,42 @@ func (e diagnosticEvidence) collect(line, lower string) {
 	if isDependencyCoordinateNotFound(lower) {
 		e.add("dependency_resolution_failure", line)
 	}
-	for matched := diagnosticNeedles.match(lower); matched != 0; matched &= matched - 1 {
-		e.add(diagnosticRules[bits.TrailingZeros64(matched)].ID, line)
-	}
+	diagnosticNeedles.visit(lower, func(ruleID string) { e.add(ruleID, line) })
 }
 
 // needleIndex finds the rules whose needles occur in a line in one pass. Most
-// positions are rejected by their first two bytes alone. It holds at most 64
-// rules, and every needle needs two or more bytes.
+// positions are rejected by their first two bytes alone. Needles that do not
+// fit the index are searched for one at a time.
 type needleIndex struct {
-	second  [256]uint32 // by first byte: set of second bytes, modulo 32
-	byFirst [256][]indexedNeedle
+	ruleIDs   []string
+	second    [256]uint32 // by first byte: set of second bytes, modulo 32
+	byFirst   [256][]indexedNeedle
+	unindexed []unindexedNeedle
 }
 
 type indexedNeedle struct {
 	text string
-	rule uint64 // bit of the rule's position in diagnosticRules
+	rule uint64 // bit of the rule's position in ruleIDs
 }
+
+type unindexedNeedle struct {
+	text   string
+	ruleID string
+}
+
+const maxIndexedRules = 64
 
 var diagnosticNeedles = newNeedleIndex(diagnosticRules)
 
 func newNeedleIndex(rules []diagnosticRule) *needleIndex {
 	index := &needleIndex{}
 	for i, rule := range rules {
+		index.ruleIDs = append(index.ruleIDs, rule.ID)
 		for _, needle := range rule.Needles {
+			if i >= maxIndexedRules || len(needle) < 2 {
+				index.unindexed = append(index.unindexed, unindexedNeedle{text: needle, ruleID: rule.ID})
+				continue
+			}
 			first := needle[0]
 			index.second[first] |= 1 << (needle[1] % 32)
 			index.byFirst[first] = append(index.byFirst[first], indexedNeedle{text: needle, rule: 1 << i})
@@ -62,7 +74,8 @@ func newNeedleIndex(rules []diagnosticRule) *needleIndex {
 	return index
 }
 
-func (index *needleIndex) match(lower string) uint64 {
+// visit may report a rule twice when it has both indexed and unindexed needles.
+func (index *needleIndex) visit(lower string, found func(ruleID string)) {
 	var matched uint64
 	for i := 0; i+1 < len(lower); i++ {
 		if index.second[lower[i]]&(1<<(lower[i+1]%32)) == 0 {
@@ -74,7 +87,14 @@ func (index *needleIndex) match(lower string) uint64 {
 			}
 		}
 	}
-	return matched
+	for ; matched != 0; matched &= matched - 1 {
+		found(index.ruleIDs[bits.TrailingZeros64(matched)])
+	}
+	for _, needle := range index.unindexed {
+		if strings.Contains(lower, needle.text) {
+			found(needle.ruleID)
+		}
+	}
 }
 
 func (e diagnosticEvidence) add(id, line string) {

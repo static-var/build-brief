@@ -1,6 +1,8 @@
 package reducer
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -255,19 +257,44 @@ func TestDiagnoseMissingDependencyAfterWidthChangingPrefix(t *testing.T) {
 	}
 }
 
-func TestDiagnosticRulesFitNeedleIndex(t *testing.T) {
-	if len(diagnosticRules) > 64 {
-		t.Fatalf("needleIndex holds 64 rules, got %d", len(diagnosticRules))
-	}
-	for i, rule := range diagnosticRules {
+func TestDiagnosticNeedlesAreLowerCase(t *testing.T) {
+	for _, rule := range diagnosticRules {
 		for _, needle := range rule.Needles {
-			if len(needle) < 2 || needle != strings.ToLower(needle) {
-				t.Errorf("%s: needle %q must be lower case and at least two bytes", rule.ID, needle)
-				continue
+			if needle != strings.ToLower(needle) {
+				t.Errorf("%s: needle %q must be lower case", rule.ID, needle)
 			}
-			if diagnosticNeedles.match("prefix "+needle+" suffix")&(1<<i) == 0 {
-				t.Errorf("%s: needle %q is not matched", rule.ID, needle)
+		}
+	}
+}
+
+func TestNeedleIndexFindsEveryRuleShape(t *testing.T) {
+	rules := make([]diagnosticRule, 0, 130)
+	for i := 0; i < 130; i++ {
+		rules = append(rules, diagnosticRule{ID: fmt.Sprintf("rule-%d", i), Needles: []string{fmt.Sprintf("needle <%d>", i)}})
+	}
+	rules[3].Needles = []string{"#"}
+	rules[4].Needles = []string{"#", "two needles"}
+	rules[70].Needles = []string{"~", "late needle"}
+	rules[80].Needles = []string{""}
+
+	lines := []string{"", "#", "~", "x", "a # b", "two needles #", "late needle", "needle <", "needle <1> needle <63> needle <64> needle <129>"}
+	for i := range rules {
+		lines = append(lines, fmt.Sprintf("needle <%d>", i), fmt.Sprintf("text needle <%d> text", i))
+	}
+	index := newNeedleIndex(rules)
+	for _, line := range lines {
+		want := map[string]bool{}
+		for _, rule := range rules {
+			for _, needle := range rule.Needles {
+				if strings.Contains(line, needle) {
+					want[rule.ID] = true
+				}
 			}
+		}
+		got := map[string]bool{}
+		index.visit(line, func(ruleID string) { got[ruleID] = true })
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("line %q: got rules %v, want %v", line, got, want)
 		}
 	}
 }
