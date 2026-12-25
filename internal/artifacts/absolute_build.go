@@ -35,6 +35,16 @@ func (dirs *buildParents) pop() {
 	*dirs = (*dirs)[:last]
 }
 
+// Alias verification must follow the current parent of the opened child.
+func (dirs buildParents) hasCurrentParent() bool {
+	child := dirs[len(dirs)-1].info
+	if child == nil {
+		return false
+	}
+	entry, _, err := dirs[len(dirs)-2].lookup(child.Name())
+	return err == nil && fsutil.SameFile(entry, child)
+}
+
 // Keep the descriptor budget bounded. When reopening a deeper parent,
 // verify its identity before reading any of its entries.
 func (p buildParent) open() (*os.Root, error) {
@@ -122,17 +132,13 @@ func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os
 	for target != "" {
 		if filepath.IsAbs(target) {
 			path = filepath.VolumeName(target) + sep
-			if checkAlias {
-				// A redirect may switch between the alias and physical volumes.
-				switch {
-				case strings.EqualFold(path, from[0].root.Name()):
-					parents.borrow(from[:1])
-				case len(c.hintParents) != 0 && strings.EqualFold(path, c.hintParents[0].root.Name()):
-					parents.borrow(c.hintParents[:1])
-				default:
-					return nil, fs.ErrPermission
-				}
-			} else {
+			switch {
+			case checkAlias && strings.EqualFold(path, from[0].root.Name()):
+				parents.borrow(from[:1])
+			case checkAlias && len(c.hintParents) != 0 && strings.EqualFold(path, c.hintParents[0].root.Name()):
+				parents.borrow(c.hintParents[:1])
+			default:
+				// Own the handle for an intermediate volume until the next switch.
 				parents.close()
 				volume, err := os.OpenRoot(path)
 				if err != nil {
@@ -158,6 +164,9 @@ func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os
 			}
 			path = filepath.Dir(path)
 			if len(parents) > 1 {
+				if checkAlias && !parents.hasCurrentParent() {
+					return nil, fs.ErrPermission
+				}
 				parents.pop()
 			}
 			continue

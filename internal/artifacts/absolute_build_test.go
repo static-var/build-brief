@@ -211,6 +211,94 @@ func TestCaseVariantCheckoutMustBeDirectory(t *testing.T) {
 	}
 }
 
+func TestCheckoutAliasCrossesIntermediateVolume(t *testing.T) {
+	base := t.TempDir()
+	alias, physical := filepath.Join(base, "alias"), filepath.Join(base, "physical")
+	project := filepath.Join(physical, "checkout")
+	for _, dir := range []string{alias, project, filepath.Join(base, "other")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Model two drive roots. The absolute hop uses the host volume between them.
+	open := func(path string) *os.Root {
+		t.Helper()
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { root.Close() })
+		return root
+	}
+	from := buildParents{{root: open(alias), rel: "."}}
+	c := newArtifactCollector(project)
+	c.hintRoot = open(project)
+	c.hintParents = buildParents{{root: open(physical), rel: "."}}
+	hop := filepath.Join(base, "hop")
+	if err := os.Symlink(project, hop); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(hop, filepath.Join(alias, "via")); err != nil {
+		t.Fatal(err)
+	}
+	if !c.resolvesCheckout(from, "via") {
+		t.Fatal("lost the checkout through the intermediate volume")
+	}
+	if err := os.Remove(hop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "other"), hop); err != nil {
+		t.Fatal(err)
+	}
+	if c.resolvesCheckout(from, "via") {
+		t.Fatal("accepted a redirected intermediate link")
+	}
+}
+
+func TestCheckoutAliasRejectsMovedParent(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("requires Unix directory renames")
+	}
+	base := t.TempDir()
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parents := buildParents{{root: root, rel: "."}}
+	defer parents.close()
+	for _, name := range []string{"checkout", "child", "other/checkout"} {
+		if err := root.MkdirAll(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := root.Symlink("../checkout", "child/alias"); err != nil {
+		t.Skip(err)
+	}
+	info, err := root.Stat("child")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parents.enter("child", info); err != nil {
+		t.Fatal(err)
+	}
+	c := newArtifactCollector(filepath.Join(base, "checkout"))
+	c.pinHints()
+	defer c.closeHints()
+	if !c.resolvesCheckout(parents, "alias") {
+		t.Fatal("rejected the original checkout alias")
+	}
+
+	if err := root.Rename("child", "other/child"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Mkdir("child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if c.resolvesCheckout(parents, "alias") {
+		t.Fatal("followed the old parent of the moved alias directory")
+	}
+}
+
 func TestReopenedBuildParentRejectsReplacement(t *testing.T) {
 	base := t.TempDir()
 	parent := filepath.Join(base, "parent")
