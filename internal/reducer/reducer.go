@@ -340,6 +340,9 @@ func (c *artifactHintCollector) add(hint string) {
 		return
 	}
 	hint = artifacts.NormalizeHint(hint)
+	if hint == "" {
+		return
+	}
 	if len(hint) > maxArtifactHintLength {
 		c.metadata.Truncated = true
 		return
