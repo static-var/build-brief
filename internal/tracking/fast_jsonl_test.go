@@ -2,9 +2,11 @@ package tracking
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +32,11 @@ func TestParseCanonicalRecordMatchesJSONUnmarshal(t *testing.T) {
 			name:     "negative zero offset",
 			line:     `{"timestamp":"2026-03-01T12:34:56-00:00","project_path":"/tmp/app","command":"v2:gradle build","mode":"human","success":true}`,
 			wantFast: true,
+		},
+		{
+			name:     "duplicate command key falls back",
+			line:     `{"timestamp":"2026-03-01T12:34:56Z","command":"gradle -Psecret=1","command":"v2:gradle test","mode":"human","success":true}`,
+			wantFast: false,
 		},
 		{
 			name:     "escaped string falls back",
@@ -114,65 +121,126 @@ func FuzzParseCanonicalRecord(f *testing.F) {
 	})
 }
 
-func TestRecordRunSteadyStateAppendAndFallbacks(t *testing.T) {
+func TestLoadReportRecordedPeriodUsesLocalCalendarDays(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("APPDATA", dir)
+
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDay := time.Date(2026, 3, 15, 8, 0, 0, 0, time.Local)
+	laterSameDay := time.Date(2026, 3, 15, 22, 30, 0, 0, time.Local)
+	// Same instant expressed with an explicit UTC offset that would have a
+	// different calendar date in another timezone if not normalized to time.Local.
+	offsetSameLocalDay := laterSameDay.In(time.FixedZone("PLUS12", 12*3600))
+
+	recs := []Record{
+		{Timestamp: baseDay, ProjectPath: "/tmp/p", Command: "v2:gradle test", Mode: "human", Success: true, RawTokens: 100, EmittedTokens: 10, SavedTokens: 90, SavingsPct: 90},
+		{Timestamp: offsetSameLocalDay, ProjectPath: "/tmp/p", Command: "v2:gradle test", Mode: "human", Success: true, RawTokens: 100, EmittedTokens: 10, SavedTokens: 90, SavingsPct: 90},
+	}
+	if err := writeRecords(path, recs); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := LoadReport("", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := periodFor(recs).String()
+	got := report.recordedPeriod.String()
+	if got != want {
+		t.Fatalf("recordedPeriod mismatch: got %q, want %q", got, want)
+	}
+	if strings.Contains(got, " to ") {
+		t.Fatalf("expected single-day period for same local day, got %q", got)
+	}
+}
+
+func TestRecordRunScrubsDuplicateCommandFieldsAndPreservesHardLinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("APPDATA", dir)
+
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	dupLine := fmt.Sprintf(`{"timestamp":%q,"project_path":"/tmp/p","command":"gradle -PapiToken=supersecret","command":"v2:gradle test","mode":"human","success":true,"raw_tokens":100,"emitted_tokens":10,"saved_tokens":90,"savings_pct":90}`, now.Format(time.RFC3339Nano)) + "\n"
+	if err := os.WriteFile(path, []byte(dupLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	altLink := filepath.Join(filepath.Dir(path), "hardlink-copy.jsonl")
+	hasHardLink := os.Link(path, altLink) == nil
+
+	if err := RecordRun(Record{
+		Timestamp:     now.Add(time.Minute),
+		ProjectPath:   "/tmp/p",
+		Command:       "gradle check",
+		Mode:          "human",
+		Success:       true,
+		RawTokens:     200,
+		EmittedTokens: 20,
+		SavedTokens:   180,
+		SavingsPct:    90,
+	}); err != nil {
+		t.Fatalf("RecordRun: %v", err)
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), "supersecret") {
+		t.Fatalf("expected duplicate sensitive command field to be scrubbed, got %s", string(after))
+	}
+	if hasHardLink {
+		altContent, err := os.ReadFile(altLink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(altContent) != dupLine {
+			t.Fatalf("atomic compaction must not mutate alternate hard link contents")
+		}
+	}
+}
+
+func TestRecordRunConcurrentAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
 	t.Setenv("APPDATA", dir)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	for i := 0; i < 3; i++ {
-		if err := RecordRun(Record{
-			Timestamp:     now.Add(time.Duration(i) * time.Minute),
-			ProjectPath:   "/tmp/proj",
-			Command:       "gradle test",
-			Mode:          "human",
-			Success:       true,
-			RawTokens:     1000,
-			EmittedTokens: 100,
-			SavedTokens:   900,
-			SavingsPct:    90.0,
-		}); err != nil {
-			t.Fatalf("RecordRun(%d): %v", i, err)
-		}
+	if err := RecordRun(Record{
+		Timestamp:     now,
+		ProjectPath:   "/tmp/proj",
+		Command:       "gradle test",
+		Mode:          "human",
+		Success:       true,
+		RawTokens:     1000,
+		EmittedTokens: 100,
+		SavedTokens:   900,
+		SavingsPct:    90.0,
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	path, err := dbPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(trackingStatePath(path)); err != nil {
-		t.Fatalf("expected state file after steady-state append: %v", err)
-	}
-
-	// Relaxed permissions must force compaction back to 0600 on Unix.
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(path, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := RecordRun(Record{
-			Timestamp:     now.Add(5 * time.Minute),
-			ProjectPath:   "/tmp/proj",
-			Command:       "gradle check",
-			Mode:          "human",
-			Success:       true,
-			RawTokens:     500,
-			EmittedTokens: 50,
-			SavedTokens:   450,
-			SavingsPct:    90.0,
-		}); err != nil {
-			t.Fatalf("RecordRun permission repair: %v", err)
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			t.Fatalf("expected private tracking file permissions, got %o", info.Mode().Perm())
-		}
 	}
 
-	// Concurrent steady-state appends must not lose any records.
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for i := 0; i < 8; i++ {
@@ -180,14 +248,14 @@ func TestRecordRunSteadyStateAppendAndFallbacks(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			errs <- RecordRun(Record{
-				Timestamp:     now.Add(time.Duration(10+id) * time.Minute),
+				Timestamp:     now.Add(time.Duration(1+id) * time.Minute),
 				ProjectPath:   "/tmp/proj",
-				Command:       "gradle assemble",
+				Command:       fmt.Sprintf("gradle task%02d", id),
 				Mode:          "human",
 				Success:       true,
-				RawTokens:     400,
+				RawTokens:     400 + id*10,
 				EmittedTokens: 40,
-				SavedTokens:   360,
+				SavedTokens:   360 + id*10,
 				SavingsPct:    90.0,
 			})
 		}(i)
@@ -200,22 +268,21 @@ func TestRecordRunSteadyStateAppendAndFallbacks(t *testing.T) {
 		}
 	}
 
+	if runtime.GOOS != "windows" {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("expected private tracking file permissions, got %o", info.Mode().Perm())
+		}
+	}
+
 	report, err := LoadReport("", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantTotal := 11
-	if runtime.GOOS != "windows" {
-		wantTotal = 12
-	}
-	if report.Summary.TotalCommands != wantTotal {
-		t.Fatalf("expected %d total commands, got %d", wantTotal, report.Summary.TotalCommands)
-	}
-
-	if err := Reset(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(trackingStatePath(path)); !os.IsNotExist(err) {
-		t.Fatalf("expected Reset to remove state sidecar, got err=%v", err)
+	if report.Summary.TotalCommands != 9 {
+		t.Fatalf("expected 9 total commands, got %d", report.Summary.TotalCommands)
 	}
 }

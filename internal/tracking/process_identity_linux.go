@@ -10,24 +10,37 @@ import (
 )
 
 var (
-	linuxBootIDOnce sync.Once
-	linuxBootID     string
-	linuxBootIDOK   bool
+	linuxBootIDMu sync.Mutex
+	linuxBootID   string
 )
 
+// cachedLinuxBootID caches Linux's immutable per-boot ID only after a
+// successful read so transient read errors are retried on subsequent calls.
 func cachedLinuxBootID() (string, bool) {
-	linuxBootIDOnce.Do(func() {
-		raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-		if err != nil {
-			return
-		}
-		id := strings.TrimSpace(string(raw))
-		if id != "" {
-			linuxBootID = id
-			linuxBootIDOK = true
-		}
-	})
-	return linuxBootID, linuxBootIDOK
+	linuxBootIDMu.Lock()
+	if linuxBootID != "" {
+		id := linuxBootID
+		linuxBootIDMu.Unlock()
+		return id, true
+	}
+	linuxBootIDMu.Unlock()
+
+	raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", false
+	}
+	id := strings.TrimSpace(string(raw))
+	if id == "" {
+		return "", false
+	}
+
+	linuxBootIDMu.Lock()
+	if linuxBootID == "" {
+		linuxBootID = id
+	}
+	id = linuxBootID
+	linuxBootIDMu.Unlock()
+	return id, true
 }
 
 // processIdentity combines Linux's per-boot ID with /proc's process start

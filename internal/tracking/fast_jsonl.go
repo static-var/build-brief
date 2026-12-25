@@ -3,12 +3,13 @@ package tracking
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,145 +19,26 @@ import (
 )
 
 const (
-	trackingStateVersion = 2
-	trackingStateSuffix  = ".state"
 	reclaimCheckInterval = 50 * time.Millisecond
 	initialLockBackoff   = 1 * time.Millisecond
 	initialGuardBackoff  = 200 * time.Microsecond
 )
 
-type trackingState struct {
-	Version         int   `json:"v"`
-	Size            int64 `json:"s"`
-	ModTimeUnixNano int64 `json:"m"`
-	OldestUnixNano  int64 `json:"o"`
-}
-
-func trackingStatePath(path string) string {
-	return path + trackingStateSuffix
-}
-
-func readTrackingState(path string) (trackingState, bool) {
-	statePath := trackingStatePath(path)
-	if err := rejectSymlink(statePath, "tracking state"); err != nil {
-		return trackingState{}, false
-	}
-	data, err := os.ReadFile(statePath)
-	if err != nil || len(data) == 0 || len(data) > 512 {
-		return trackingState{}, false
-	}
-	var state trackingState
-	if err := json.Unmarshal(data, &state); err != nil || state.Version != trackingStateVersion || state.Size <= 0 {
-		return trackingState{}, false
-	}
-	return state, true
-}
-
-func writeTrackingState(path string, state trackingState) {
-	statePath := trackingStatePath(path)
-	if err := rejectSymlink(statePath, "tracking state"); err != nil {
-		return
-	}
-	data, err := json.Marshal(state)
-	if err != nil {
-		return
-	}
-	f, err := os.OpenFile(statePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return
-	}
-	if runtime.GOOS != "windows" {
-		_ = f.Chmod(0o600)
-	}
-	_, _ = f.Write(data)
-	_ = f.Close()
-}
-
-func removeTrackingState(path string) {
-	_ = os.Remove(trackingStatePath(path))
-}
-
-func tryAppendRecord(path string, record Record, cutoff time.Time) (bool, error) {
-	state, ok := readTrackingState(path)
-	if !ok || state.OldestUnixNano <= cutoff.UnixNano() {
-		return false, nil
-	}
-	if err := rejectSymlink(path, "tracking file"); err != nil {
-		return false, err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if !info.Mode().IsRegular() || info.Size() != state.Size || info.ModTime().UnixNano() != state.ModTimeUnixNano {
-		return false, nil
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return false, nil
-	}
-
-	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	if err := encodeTrackingRecord(encoder, record); err != nil {
-		return false, err
-	}
-
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return false, err
-	}
-	finfo, err := file.Stat()
-	if err != nil || !os.SameFile(info, finfo) || finfo.Size() != state.Size {
-		_ = file.Close()
-		return false, nil
-	}
-	if _, err := file.Write(buf.Bytes()); err != nil {
-		_ = file.Close()
-		removeTrackingState(path)
-		return false, err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		removeTrackingState(path)
-		return false, err
-	}
-	if err := file.Close(); err != nil {
-		removeTrackingState(path)
-		return false, err
-	}
-
-	if after, err := os.Lstat(path); err == nil && after.Mode().IsRegular() {
-		oldest := state.OldestUnixNano
-		if ts := record.Timestamp.UnixNano(); ts < oldest {
-			oldest = ts
-		}
-		writeTrackingState(path, trackingState{
-			Version:         trackingStateVersion,
-			Size:            after.Size(),
-			ModTimeUnixNano: after.ModTime().UnixNano(),
-			OldestUnixNano:  oldest,
-		})
-	} else {
-		removeTrackingState(path)
-	}
-	return true, nil
-}
-
 // compactAndAppendRecord streams existing JSONL records into an atomic temp
 // file, passing already-clean, non-expired canonical lines through verbatim
-// without json.Unmarshal/Marshal reflection.
+// without json.Unmarshal/Marshal reflection. The input handle is always closed
+// before renameTrackingFile so replacement succeeds on Windows.
 func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err error) {
-	var inFile *os.File
-	inFile, err = os.Open(path)
-	if err != nil && !os.IsNotExist(err) {
-		return err
+	inFile, openErr := os.Open(path)
+	if openErr != nil && !os.IsNotExist(openErr) {
+		return openErr
 	}
-	if inFile != nil {
-		defer inFile.Close()
-	}
+	inClosed := inFile == nil
+	defer func() {
+		if !inClosed {
+			err = errors.Join(err, inFile.Close())
+		}
+	}()
 
 	file, err := createTrackingTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
 	if err != nil {
@@ -182,7 +64,6 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 	encoder := json.NewEncoder(buffer)
 	sanitize := commandLabels(gradle.SanitizeTrackingLine)
 
-	oldestNano := record.Timestamp.UnixNano()
 	if inFile != nil {
 		scanner := bufio.NewScanner(inFile)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -198,9 +79,6 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 			if parseCanonicalRecord(line, &rec, &tzOff, &tzLoc) {
 				if !rec.Timestamp.After(cutoff) {
 					continue
-				}
-				if ts := rec.Timestamp.UnixNano(); ts < oldestNano {
-					oldestNano = ts
 				}
 				sanitized := sanitize(rec.Command)
 				if sanitized == rec.Command {
@@ -225,15 +103,16 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 			if !rec.Timestamp.After(cutoff) {
 				continue
 			}
-			if ts := rec.Timestamp.UnixNano(); ts < oldestNano {
-				oldestNano = ts
-			}
 			rec.Command = sanitize(rec.Command)
 			if err := encodeTrackingRecord(encoder, rec); err != nil {
 				return err
 			}
 		}
 		if err := scanner.Err(); err != nil {
+			return err
+		}
+		inClosed = true
+		if err := inFile.Close(); err != nil {
 			return err
 		}
 	}
@@ -255,17 +134,6 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		return err
 	}
 	cleanup = false
-
-	if after, err := os.Lstat(path); err == nil && after.Mode().IsRegular() {
-		writeTrackingState(path, trackingState{
-			Version:         trackingStateVersion,
-			Size:            after.Size(),
-			ModTimeUnixNano: after.ModTime().UnixNano(),
-			OldestUnixNano:  oldestNano,
-		})
-	} else {
-		removeTrackingState(path)
-	}
 	return nil
 }
 
@@ -334,16 +202,13 @@ func loadReportStreaming(path, projectPath string, history bool) (Report, error)
 		agg.AvgSavingsPct += rec.SavingsPct
 
 		if !rec.Timestamp.IsZero() {
-			if recPeriod.count == 0 {
-				recPeriod.start = rec.Timestamp
-				recPeriod.end = rec.Timestamp
-			} else {
-				if rec.Timestamp.Before(recPeriod.start) {
-					recPeriod.start = rec.Timestamp
-				}
-				if rec.Timestamp.After(recPeriod.end) {
-					recPeriod.end = rec.Timestamp
-				}
+			local := rec.Timestamp.Local()
+			day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
+			if recPeriod.count == 0 || day.Before(recPeriod.start) {
+				recPeriod.start = day
+			}
+			if recPeriod.count == 0 || day.After(recPeriod.end) {
+				recPeriod.end = day
 			}
 			recPeriod.count++
 		}
@@ -371,7 +236,12 @@ func loadReportStreaming(path, projectPath string, history bool) (Report, error)
 		agg.AvgSavingsPct /= float64(agg.Count)
 		summary.ByCommand = append(summary.ByCommand, *agg)
 	}
-	sortCommandAggregates(summary.ByCommand)
+	slices.SortFunc(summary.ByCommand, func(a, b CommandAggregate) int {
+		if a.SavedTokens != b.SavedTokens {
+			return cmp.Compare(b.SavedTokens, a.SavedTokens)
+		}
+		return strings.Compare(a.Command, b.Command)
+	})
 	if len(summary.ByCommand) > 10 {
 		summary.ByCommand = summary.ByCommand[:10]
 	}
@@ -400,21 +270,25 @@ func insertRecent(recent *[]Record, rec Record) {
 	*recent = s
 }
 
-func sortCommandAggregates(items []CommandAggregate) {
-	for i := 1; i < len(items); i++ {
-		cur := items[i]
-		j := i - 1
-		for j >= 0 && (items[j].SavedTokens < cur.SavedTokens || (items[j].SavedTokens == cur.SavedTokens && items[j].Command > cur.Command)) {
-			items[j+1] = items[j]
-			j--
-		}
-		items[j+1] = cur
-	}
-}
+const (
+	fieldTimestamp uint16 = 1 << iota
+	fieldProjectPath
+	fieldCommand
+	fieldMode
+	fieldRawLogPath
+	fieldSuccess
+	fieldRawTokens
+	fieldEmittedTokens
+	fieldSavedTokens
+	fieldFailedTasks
+	fieldPassedTests
+	fieldFailedTests
+	fieldSavingsPct
+)
 
 // parseCanonicalRecord decodes flat JSONL Record objects without encoding/json
-// reflection. Any backslash escape, control character, unknown key, or syntax
-// anomaly returns false so the caller falls back to json.Unmarshal.
+// reflection. Any backslash escape, control character, unknown key, duplicate
+// key, or syntax anomaly returns false so the caller falls back to json.Unmarshal.
 func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Location) bool {
 	n := len(line)
 	i := skipWS(line, 0)
@@ -426,6 +300,7 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 		return skipWS(line, i+1) == n
 	}
 
+	var seen uint16
 	for {
 		key, next, ok := scanPlainJSONString(line, i)
 		if !ok {
@@ -442,6 +317,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 
 		switch string(key) {
 		case "timestamp":
+			if seen&fieldTimestamp != 0 {
+				return false
+			}
+			seen |= fieldTimestamp
 			val, end, ok := scanPlainJSONString(line, i)
 			if !ok {
 				return false
@@ -453,6 +332,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.Timestamp = ts
 			i = end
 		case "project_path":
+			if seen&fieldProjectPath != 0 {
+				return false
+			}
+			seen |= fieldProjectPath
 			val, end, ok := scanPlainJSONString(line, i)
 			if !ok {
 				return false
@@ -460,6 +343,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.ProjectPath = bytesToString(val)
 			i = end
 		case "command":
+			if seen&fieldCommand != 0 {
+				return false
+			}
+			seen |= fieldCommand
 			val, end, ok := scanPlainJSONString(line, i)
 			if !ok {
 				return false
@@ -467,6 +354,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.Command = bytesToString(val)
 			i = end
 		case "mode":
+			if seen&fieldMode != 0 {
+				return false
+			}
+			seen |= fieldMode
 			val, end, ok := scanPlainJSONString(line, i)
 			if !ok {
 				return false
@@ -474,6 +365,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.Mode = bytesToString(val)
 			i = end
 		case "raw_log_path":
+			if seen&fieldRawLogPath != 0 {
+				return false
+			}
+			seen |= fieldRawLogPath
 			val, end, ok := scanPlainJSONString(line, i)
 			if !ok {
 				return false
@@ -481,6 +376,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.RawLogPath = bytesToString(val)
 			i = end
 		case "success":
+			if seen&fieldSuccess != 0 {
+				return false
+			}
+			seen |= fieldSuccess
 			if bytes.HasPrefix(line[i:], []byte("true")) {
 				rec.Success = true
 				i += 4
@@ -491,6 +390,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 				return false
 			}
 		case "raw_tokens":
+			if seen&fieldRawTokens != 0 {
+				return false
+			}
+			seen |= fieldRawTokens
 			v, end, ok := scanJSONInt(line, i)
 			if !ok {
 				return false
@@ -498,6 +401,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.RawTokens = v
 			i = end
 		case "emitted_tokens":
+			if seen&fieldEmittedTokens != 0 {
+				return false
+			}
+			seen |= fieldEmittedTokens
 			v, end, ok := scanJSONInt(line, i)
 			if !ok {
 				return false
@@ -505,6 +412,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.EmittedTokens = v
 			i = end
 		case "saved_tokens":
+			if seen&fieldSavedTokens != 0 {
+				return false
+			}
+			seen |= fieldSavedTokens
 			v, end, ok := scanJSONInt(line, i)
 			if !ok {
 				return false
@@ -512,6 +423,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.SavedTokens = v
 			i = end
 		case "failed_tasks":
+			if seen&fieldFailedTasks != 0 {
+				return false
+			}
+			seen |= fieldFailedTasks
 			v, end, ok := scanJSONInt(line, i)
 			if !ok {
 				return false
@@ -519,6 +434,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.FailedTasks = v
 			i = end
 		case "passed_tests":
+			if seen&fieldPassedTests != 0 {
+				return false
+			}
+			seen |= fieldPassedTests
 			v, end, ok := scanJSONInt(line, i)
 			if !ok {
 				return false
@@ -526,6 +445,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.PassedTests = v
 			i = end
 		case "failed_tests":
+			if seen&fieldFailedTests != 0 {
+				return false
+			}
+			seen |= fieldFailedTests
 			v, end, ok := scanJSONInt(line, i)
 			if !ok {
 				return false
@@ -533,6 +456,10 @@ func parseCanonicalRecord(line []byte, rec *Record, tzOff *int, tzLoc **time.Loc
 			rec.FailedTests = v
 			i = end
 		case "savings_pct":
+			if seen&fieldSavingsPct != 0 {
+				return false
+			}
+			seen |= fieldSavingsPct
 			v, end, ok := scanJSONFloat(line, i)
 			if !ok {
 				return false

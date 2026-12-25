@@ -171,11 +171,6 @@ func RecordRun(record Record) error {
 
 	return withTrackingLock(path, func() error {
 		cutoff := time.Now().AddDate(0, 0, -retentionDays)
-		if appended, err := tryAppendRecord(path, record, cutoff); err != nil {
-			return err
-		} else if appended {
-			return nil
-		}
 		return compactAndAppendRecord(path, record, cutoff)
 	})
 }
@@ -194,7 +189,6 @@ func Reset() error {
 		return err
 	}
 	return withTrackingLock(path, func() error {
-		removeTrackingState(path)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
