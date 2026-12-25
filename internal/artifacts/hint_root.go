@@ -553,7 +553,7 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 
 func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	hint, err := c.lookupHint(resolvedPath)
-	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || c.failedHints[resolvedPath] {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return hint
 	}
 	_, bundle := artifactKind(filepath.Base(resolvedPath), true)
@@ -562,9 +562,23 @@ func (c *artifactCollector) openHint(resolvedPath string) *directHint {
 	}
 	// Suppress duplicate diagnostics without claiming an unverified artifact.
 	if c.failedHints == nil {
-		c.failedHints = make(map[string]bool)
+		c.failedHints = make(map[string]fs.FileInfo)
 	}
-	c.failedHints[resolvedPath] = true
+	info, reported := c.failedHints[resolvedPath]
+	if failure, ok := err.(*bundleOpenError); ok {
+		info = failure.info
+	}
+	c.failedHints[resolvedPath] = info
+	if reported {
+		return nil
+	}
+	if info != nil {
+		for name, previous := range c.failedHints {
+			if name != resolvedPath && strings.EqualFold(name, resolvedPath) && fsutil.SameFile(previous, info) {
+				return nil
+			}
+		}
+	}
 	c.addError(resolvedPath, err)
 	return nil
 }
@@ -623,10 +637,21 @@ func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) (*dire
 		return nil, nil
 	}
 	if info.IsDir() {
-		return openBundleHint(root, rel, info)
+		hint, err := openBundleHint(root, rel, info)
+		if err != nil {
+			return nil, &bundleOpenError{err, info}
+		}
+		return hint, nil
 	}
 	return &directHint{info: info}, nil
 }
+
+type bundleOpenError struct {
+	error
+	info fs.FileInfo
+}
+
+func (e *bundleOpenError) Unwrap() error { return e.error }
 
 func openBundleHint(root *os.Root, rel string, expected fs.FileInfo) (*directHint, error) {
 	dir, err := openBundleDirectory(root, rel, expected)

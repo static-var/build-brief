@@ -31,7 +31,15 @@ func TestDirectHintReportsBundleOpenFailure(t *testing.T) {
 	writeFile(t, filepath.Join(path, "Kit"), "binary")
 	nested := filepath.Join(project, "module", "Kit.framework")
 	writeFile(t, filepath.Join(nested, "Kit"), "binary")
-	hints, truncated := resolveScanHints(project, []string{"Kit.framework", path, "module/Kit.framework", nested})
+	alias := filepath.Join(project, "kit.framework")
+	want := []string{"Kit.framework", "module/Kit.framework"}
+	if _, err := os.Lstat(alias); os.IsNotExist(err) {
+		writeFile(t, filepath.Join(alias, "kit"), "distinct")
+		want = append(want, "kit.framework")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	hints, truncated := resolveScanHints(project, []string{"Kit.framework", path, "module/Kit.framework", nested, "kit.framework"})
 	if truncated {
 		t.Fatal("unexpected hint truncation")
 	}
@@ -75,18 +83,19 @@ func TestDirectHintReportsBundleOpenFailure(t *testing.T) {
 			if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
 				t.Fatal(err)
 			}
-			if len(c.artifacts) != 0 || c.metadata.ErrorCount != 2 || len(c.metadata.Errors) != 2 {
-				t.Fatalf("expected one error per path and no unverified artifacts: %+v, %+v", c.metadata, c.artifacts)
+			if len(c.artifacts) != 0 || c.metadata.ErrorCount != len(want) || len(c.metadata.Errors) != len(want) {
+				t.Fatalf("expected one error per bundle and no unverified artifacts: %+v, %+v", c.metadata, c.artifacts)
 			}
-			for i, name := range []string{"Kit.framework", "module/Kit.framework"} {
+			for i, name := range want {
 				message := c.metadata.Errors[i]
 				if !strings.HasPrefix(message, name+": ") || !strings.Contains(message, unix.EMFILE.Error()) {
 					t.Errorf("expected descriptor error for %s, got %q", name, message)
 				}
 			}
+			scan(alias)
 			scan(path)
 			scan(nested)
-			if len(c.artifacts) != 2 || c.metadata.ErrorCount != 2 {
+			if len(c.artifacts) != len(want) || c.metadata.ErrorCount != len(want) {
 				t.Fatalf("retry after restoring descriptors: %+v, %+v", c.artifacts, c.metadata)
 			}
 		})
