@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"build-brief/internal/fsutil"
 )
 
 func TestReadDirUnsortedRejectsFIFOWithoutBlocking(t *testing.T) {
@@ -13,10 +15,10 @@ func TestReadDirUnsortedRejectsFIFOWithoutBlocking(t *testing.T) {
 	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readDirUnsorted(fifoPath); err == nil {
-		t.Fatalf("expected readDirUnsorted on FIFO to return an error immediately")
+	if _, err := fsutil.ReadDirUnsorted(fifoPath); err == nil {
+		t.Fatalf("expected fsutil.ReadDirUnsorted on FIFO to return an error immediately")
 	}
-	if p := inspectBuildDir(fifoPath); p.checked {
-		t.Fatalf("expected inspectBuildDir on FIFO not to mark checked")
+	if p := inspectOutputs(nil, fifoPath); p != nil {
+		t.Fatalf("expected no output listing for a FIFO")
 	}
 }

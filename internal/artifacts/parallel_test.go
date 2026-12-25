@@ -168,8 +168,8 @@ func TestInspectBuildDirHandlesNonSearchableAndCaseInsensitiveAndFIFO(t *testing
 			t.Fatal(err)
 		}
 	}
-	p := inspectBuildDir(dir)
-	if !p.checked || !p.libs || !p.generated || !p.xcframeworks {
+	p := inspectOutputs(nil, dir)
+	if p == nil || !p.has("libs") || !p.has("generated") || !p.has("XCFrameworks") || p.has("bin") {
 		t.Fatalf("expected case-insensitive root presence, got %+v", p)
 	}
 
@@ -187,7 +187,7 @@ func TestInspectBuildDirHandlesNonSearchableAndCaseInsensitiveAndFIFO(t *testing
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(buildDir, 0o755) })
-	if p2 := inspectBuildDir(buildDir); p2.checked {
+	if p2 := inspectOutputs(nil, buildDir); p2 != nil {
 		t.Fatalf("expected non-searchable build dir to fall back to direct probes")
 	}
 	avail := FindAvailableWithMetadata(proj, nil)

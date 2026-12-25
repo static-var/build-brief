@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"build-brief/internal/fsutil"
 )
 
 const (
@@ -229,8 +231,9 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 		origPath := path
 		if !covered {
 			// A direct lookup must stop at the same outer bundle as the walk.
-			parent := filepath.Dir(root)
-			relative, _ := filepath.Rel(parent, path)
+			relative, _ := filepath.Rel(filepath.Dir(root), path)
+			// Keep the hint's spelling when Windows matches a different case.
+			parent := strings.TrimSuffix(path, relative)
 			for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
 				parent = filepath.Join(parent, part)
 				if _, ok := artifactKind(part, true); ok {
@@ -583,7 +586,7 @@ func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 	codegenCount := 0
 
 	window := newScanWindow(projectDir, collector, hints, &classCount, &codegenCount)
-	walkBuildDirs(projectDir, func(path string, err error) {
+	collector.walkBuildDirs(func(path string, err error) {
 		if err != nil {
 			window.submitWalkError(path, err)
 			return
@@ -978,57 +981,69 @@ func ShouldSkipDir(entry fs.DirEntry) bool {
 }
 
 func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *snapshotEntryRetainer) {
-	p := inspectBuildDir(buildDir)
+	outputs := inspectOutputs(nil, buildDir)
 	for _, root := range artifactRoots {
-		if !p.hasArtifactRoot(root.parts) {
+		if !outputs.has(root.parts[0]) {
 			continue
 		}
 		captureArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, artifacts)
 	}
-	if !p.checked || p.classes {
-		captureMatchingFilesFast(filepath.Join(buildDir, "classes"), projectDir, classes, true)
+
+	if outputs.has("classes") {
+		captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, true)
 	}
-	if !p.checked || p.tmp {
-		captureMatchingFilesFast(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, true)
+	if outputs.has("tmp") {
+		captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, true)
 	}
-	if !p.checked || p.generated {
-		captureMatchingFilesFast(filepath.Join(buildDir, "generated"), projectDir, codegen, false)
+	if outputs.has("generated") {
+		captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, false)
 	}
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
-	p := inspectBuildDir(buildDir)
-	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
 		defer closeLink()
 	}
+	outputs := collector.listOutputs(buildDir)
 	for _, root := range artifactRoots {
-		if !p.hasArtifactRoot(root.parts) {
+		if !outputs.has(root.parts[0]) {
 			continue
 		}
 		scanArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, threshold, snapshot, collector, hints)
 	}
-	// A live directory listing cannot rule out files in the pinned checkout.
-	if collector.hintRoot != nil {
-		p.checked = false
+	collector.countBuildOutputs(outputs, buildDir, threshold, snapshot, classCount, codegenCount)
+}
+
+func (c *artifactCollector) countBuildOutputs(outputs outputListing, buildDir string, threshold time.Time, snapshot Snapshot, classCount, codegenCount *int) {
+	classes := func(dir string) int {
+		return c.countChangedFiles(dir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, true)
 	}
-	if !p.checked || p.classes {
-		*classCount += collector.countChangedFiles(filepath.Join(buildDir, "classes"), threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, true)
+	if outputs.has("classes") {
+		*classCount += classes(filepath.Join(buildDir, "classes"))
 	}
-	if !p.checked || p.tmp {
-		*classCount += collector.countChangedFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, true)
+	if outputs.has("tmp") {
+		*classCount += classes(filepath.Join(buildDir, "tmp", "kotlin-classes"))
 	}
-	if !p.checked || p.generated {
-		*codegenCount += collector.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, false)
+	if outputs.has("generated") {
+		*codegenCount += c.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, false)
 	}
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
-	p := inspectBuildDir(buildDir)
-	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
 		defer closeLink()
 	}
+	outputs := inspectOutputs(nil, buildDir)
 	for _, root := range artifactRoots {
-		if !p.hasArtifactRoot(root.parts) {
+		if !outputs.has(root.parts[0]) {
 			continue
 		}
 		walkArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), collector, hints, collector.visitAvailable)
@@ -1075,13 +1090,13 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 		return
 	}
 
-	walkArtifactEntries(rootDir, collector, hints, filepath.WalkDir, visit)
+	walkArtifactEntries(rootDir, collector, hints, nil, visit)
 }
 
-func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, walk func(string, fs.WalkDirFunc) error, visit func(string, fs.DirEntry) error) {
+func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, dir *directHint, visit func(string, fs.DirEntry) error) {
 	collector.setCoverage(rootDir, hints, true)
 	var partialDirs []string
-	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	walkEntry := func(path string, entry fs.DirEntry, walkErr error) error {
 		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
 			partialDirs = partialDirs[:len(partialDirs)-1]
 		}
@@ -1093,6 +1108,11 @@ func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []s
 			collector.addWalkError(rootDir, path, walkErr)
 			return nil
 		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			// WalkDir skips links. Retry explicit hints through the pinned project.
+			collector.setCoverage(path, hints, false)
+			return nil
+		}
 		// WalkDir can still return children after a directory read error.
 		if n := len(partialDirs); n > 0 {
 			relative := strings.TrimPrefix(path, partialDirs[n-1])
@@ -1100,25 +1120,33 @@ func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []s
 				collector.setCoverage(path, hints, true)
 			}
 		}
-		pinned, err := collector.rootedEntry(path, entry)
-		if err != nil {
-			collector.setCoverage(path, hints, false)
-			collector.addError(rootDir, err)
-			if entry.IsDir() {
-				return filepath.SkipDir
+		// The pinned walk already read file metadata from the selected directory.
+		if dir == nil || entry.IsDir() {
+			pinned, err := collector.rootedEntry(path, entry)
+			if err != nil {
+				collector.setCoverage(path, hints, false)
+				collector.addError(rootDir, err)
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-			return nil
+			if pinned != nil {
+				defer pinned.hint.close()
+				entry = pinned
+			}
 		}
-		if pinned != nil {
-			defer pinned.hint.close()
-			entry = pinned
-		}
-		err = visit(path, entry)
+		err := visit(path, entry)
 		if err == filepath.SkipDir && len(hints) > 0 && strings.EqualFold(filepath.Ext(path), ".framework") {
 			collector.keepOuterBundle(path, entry, hints)
 		}
 		return err
-	})
+	}
+	if dir != nil {
+		_ = dir.walk(rootDir, walkEntry, true)
+	} else {
+		_ = filepath.WalkDir(rootDir, walkEntry)
+	}
 }
 
 // A scoped hint can use another spelling of a directory the walk pruned.
@@ -1150,7 +1178,7 @@ func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hint
 }
 
 func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
-	walkArtifactRoot(rootDir, collector, hints, func(path string, entry fs.DirEntry) error {
+	collector.walkGeneratedRoot(rootDir, hints, func(path string, entry fs.DirEntry) error {
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
@@ -1172,36 +1200,17 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 	})
 }
 
-func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, match func(path string) bool) {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
-		return
-	}
-
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, classOnly bool) {
+	prefix := relativeArtifactPath(projectDir, rootDir) + "/"
+	fsutil.WalkFiles(rootDir, func(rel string, info fs.FileInfo) {
+		if classOnly && !strings.EqualFold(filepath.Ext(info.Name()), ".class") {
+			return
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if !match(filepath.ToSlash(path)) {
-			return nil
-		}
-
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
-		if !ok {
-			return nil
-		}
-		retainer.retain(relativePath, state)
-		return nil
+		retainer.retain(prefix+rel, SnapshotEntry{ModTimeUnixNano: info.ModTime().UnixNano(), SizeBytes: info.Size()})
 	})
 }
 
 func (c *artifactCollector) countChangedFiles(rootDir string, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry, classOnly bool) int {
-	if c.hintRoot == nil {
-		return countChangedFilesFast(rootDir, c.projectDir, threshold, useSnapshot, snapshotTruncated, beforeEntries, classOnly)
-	}
 	prefix := relativeArtifactPath(c.projectDir, rootDir) + "/"
 	count := 0
 	check := func(rel string, info fs.FileInfo) {
@@ -1213,7 +1222,11 @@ func (c *artifactCollector) countChangedFiles(rootDir string, threshold time.Tim
 			count++
 		}
 	}
-	c.walkOutputFiles(rootDir, check)
+	if c.hintRoot != nil {
+		c.walkOutputFiles(rootDir, check)
+		return count
+	}
+	fsutil.WalkFiles(rootDir, check)
 	return count
 }
 
@@ -1332,23 +1345,6 @@ func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string
 		Path:      artifactPath,
 		SizeBytes: state.SizeBytes,
 	}, state, true
-}
-
-func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string, SnapshotEntry, bool) {
-	info, err := entry.Info()
-	if err != nil {
-		return "", SnapshotEntry{}, false
-	}
-
-	relativePath, err := filepath.Rel(projectDir, path)
-	if err != nil {
-		relativePath = path
-	}
-
-	return filepath.ToSlash(relativePath), SnapshotEntry{
-		ModTimeUnixNano: info.ModTime().UnixNano(),
-		SizeBytes:       info.Size(),
-	}, true
 }
 
 func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {

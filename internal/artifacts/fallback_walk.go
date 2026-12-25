@@ -14,51 +14,41 @@ func (c *artifactCollector) collectFallback(hints []string) {
 	hints, truncated := resolveScanHints(c.projectDir, hints)
 	c.metadata.HintsTruncated = truncated
 	c.metadata.Truncated = truncated
-	_ = fs.WalkDir(c.hintRoot.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
+	c.walkBuildDirs(func(build string, err error) {
 		if err != nil {
-			c.addError(filepath.Join(c.projectDir, filepath.FromSlash(rel)), err)
-			return nil
+			c.addError(build, err)
+			return
 		}
-		if rel == "." {
-			entry = hintEntry{entry, filepath.Base(c.projectDir)}
+		closeLink, ok := c.bindBuildLink(build)
+		if !ok {
+			return
 		}
-		if entry.Name() == "build" && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) {
-			build := filepath.Join(c.projectDir, filepath.FromSlash(rel))
-			if closeLink := c.bindBuildLink(build); closeLink != nil {
-				defer closeLink()
-			} else if !entry.IsDir() {
-				c.addError(build, fs.ErrPermission)
-				return nil
-			}
-			for _, root := range artifactRoots {
-				path := filepath.Join(append([]string{build}, root.parts...)...)
-				c.scanFallbackRoot(path, hints)
-			}
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
+		if closeLink != nil {
+			defer closeLink()
 		}
-		if entry.IsDir() && ShouldSkipDir(entry) {
-			return fs.SkipDir
+		for _, root := range artifactRoots {
+			path := filepath.Join(append([]string{build}, root.parts...)...)
+			c.walkGeneratedRoot(path, hints, c.visitAvailable)
 		}
-		return nil
 	})
 	for _, hint := range hints {
 		addAvailableHintArtifact(hint, c.projectDir, c)
 	}
 }
 
-func (c *artifactCollector) scanFallbackRoot(path string, hints []string) {
+func (c *artifactCollector) walkGeneratedRoot(path string, hints []string, visit func(string, fs.DirEntry) error) {
+	if c.hintRoot == nil {
+		walkArtifactRoot(path, c, hints, visit)
+		return
+	}
 	dir, err := c.openOutputDirectory(path)
-	if err != nil {
+	if dir == nil {
+		c.setCoverage(path, hints, false)
 		c.addError(path, err)
 		return
 	}
-	if dir == nil {
-		return
-	}
 	defer dir.close()
-	walkArtifactEntries(path, c, hints, dir.walkDir, c.visitAvailable)
+	walkArtifactEntries(path, c, hints, dir, visit)
 }
 
 // Open class and codegen directories relative to the selected
@@ -76,6 +66,17 @@ func (c *artifactCollector) outputPath(path string) (*os.Root, string, error) {
 }
 
 func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.FileInfo)) {
+	// Only kotlin-classes has an intermediate output folder. A local
+	// tmp link is valid, but the output directory itself must not be a link.
+	if filepath.Base(path) == "kotlin-classes" {
+		dir, err := c.openOutputDirectory(path)
+		if err != nil || dir == nil {
+			return
+		}
+		defer dir.close()
+		fsutil.WalkConfinedFiles(dir.root, ".", visit)
+		return
+	}
 	root, rel, err := c.outputPath(path)
 	if err == nil {
 		fsutil.WalkConfinedFiles(root, rel, visit)
@@ -87,7 +88,7 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 	if err != nil {
 		return nil, err
 	}
-	info, err := root.Lstat(rel)
+	rel, info, err := statRootedOutput(root, rel)
 	if os.IsNotExist(err) || err == nil && !info.IsDir() {
 		return nil, nil
 	}

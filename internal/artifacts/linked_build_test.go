@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,6 +70,13 @@ func TestAbsoluteBuildLinkThroughProjectAliasWithUnrelatedHint(t *testing.T) {
 	project := filepath.Join(parent, "project")
 	alias := filepath.Join(base, "alias")
 	target := filepath.Join(project, "real-build")
+	writeFile(t, filepath.Join(project, "shared", "apk", "sibling.apk"), "jar")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../shared", filepath.Join(target, "outputs")); err != nil {
+		t.Skip(err)
+	}
 	writeFile(t, filepath.Join(target, "libs", "app.jar"), "jar")
 	if err := os.Symlink(parent, alias); err != nil {
 		t.Skip(err)
@@ -77,7 +85,7 @@ func TestAbsoluteBuildLinkThroughProjectAliasWithUnrelatedHint(t *testing.T) {
 		t.Skip(err)
 	}
 	got := FindAvailableWithMetadata(filepath.Join(alias, "project"), []string{"unrelated.jar"})
-	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/libs/app.jar" {
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 2 || !containsArtifact(got.Artifacts, "JAR", "build/libs/app.jar") || !containsArtifact(got.Artifacts, "APK", "build/outputs/apk/sibling.apk") {
 		t.Fatalf("lost linked output under checkout alias: %+v", got)
 	}
 }
@@ -167,5 +175,73 @@ func TestUnverifiedWalkErrorHidesChildName(t *testing.T) {
 	got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
 	if got.Metadata.ErrorCount == 0 || strings.Contains(strings.Join(got.Metadata.Errors, " "), "private-variant") {
 		t.Fatalf("unsafe diagnostics: %+v", got.Metadata)
+	}
+}
+
+func TestBuildTargetThroughVolumeAlias(t *testing.T) {
+	for _, relative := range []bool{false, true} {
+		base := t.TempDir()
+		project := filepath.Join(base, "project")
+		if err := os.Mkdir(project, 0700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(base, "external")
+		writeFile(t, filepath.Join(target, "shared", "apk", "app.apk"), "apk")
+		if err := os.Symlink(filepath.Join(target, "shared"), filepath.Join(target, "outputs")); err != nil {
+			t.Skip(err)
+		}
+		if err := os.Symlink(target, filepath.Join(project, "volume")); err != nil {
+			t.Skip(err)
+		}
+		link := filepath.Join(project, "volume")
+		if relative {
+			link = filepath.Join("..", "external")
+		}
+		if err := os.Symlink(link, filepath.Join(project, "build")); err != nil {
+			t.Skip(err)
+		}
+		got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+		if len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" || got.Metadata.ErrorCount != 0 {
+			t.Errorf("linked build %q: %+v", link, got)
+		}
+	}
+}
+
+func TestBoundBuildTargetSurvivesLinkChange(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "build")
+	writeFile(t, filepath.Join(project, "one", "libs", "app.jar"), "one")
+	writeFile(t, filepath.Join(project, "two", "libs", "app.jar"), "replacement")
+	if err := os.Symlink("one", build); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	closeLink, _ := c.bindBuildLink(build)
+	if closeLink == nil {
+		t.Fatal("build link was not bound")
+	}
+	defer closeLink()
+	if err := os.Remove(build); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("two", build); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := os.Lstat(filepath.Join(build, "libs", "app.jar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.rootedEntry(filepath.Join(build, "libs", "app.jar"), fs.FileInfoToDirEntry(entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil {
+		t.Fatal("lost the pinned archive")
+	}
+	defer got.hint.close()
+	if got.hint.info.Size() != 3 {
+		t.Fatalf("reported replacement archive of size %d", got.hint.info.Size())
 	}
 }

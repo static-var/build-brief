@@ -54,7 +54,8 @@ func reopenWithoutFDPath(project *os.Root, rel string, handle *os.File) (*os.Roo
 	if !os.SameFile(pinned, current) {
 		return nil, os.ErrPermission
 	}
-	r, err := os.OpenRoot(filepath.Join(project.Name(), rel) + "/.")
+	// Preserve the kernel's resolution of ".." after a symlink.
+	r, err := os.OpenRoot(strings.TrimSuffix(project.Name(), "/") + "/" + rel + "/.")
 	if err != nil {
 		return nil, err
 	}

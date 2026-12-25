@@ -137,6 +137,9 @@ func TestAssemblyScanUsesOriginalCheckoutDuringReplacement(t *testing.T) {
 	if err := os.Rename(project+"-old", project); err != nil {
 		t.Fatal(err)
 	}
+	if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "JAR", "app/build/libs/extra.jar") {
+		t.Errorf("incomplete original build: %+v", c.artifacts)
+	}
 	if classes != 2 || generated != 1 {
 		t.Errorf("counts from a different checkout: classes %d, generated %d", classes, generated)
 	}
@@ -154,7 +157,7 @@ func TestLinkedBuildCountsDuringCheckoutReplacement(t *testing.T) {
 		writeFile(t, filepath.Join(output, "libs", "original.jar"), "original")
 		target := "output"
 		if absolute {
-			target = output
+			target = project + string(filepath.Separator) + "." + string(filepath.Separator) + "output"
 		}
 		build := filepath.Join(project, "build")
 		if err := os.Symlink(target, build); err != nil {
@@ -178,20 +181,68 @@ func TestLinkedBuildCountsDuringCheckoutReplacement(t *testing.T) {
 }
 
 func TestRemappedAssemblyUsesProjectOutputAlias(t *testing.T) {
+	for _, absolute := range []bool{false, true} {
+		project := t.TempDir()
+		target := filepath.Join(project, "actual")
+		if err := os.Mkdir(target, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(project, "shared", "apk", "app.apk"), "apk")
+		if err := os.Symlink("actual", filepath.Join(project, "build")); err != nil {
+			t.Skip(err)
+		}
+		alias := "../shared"
+		if absolute {
+			alias = filepath.Join(project, "shared")
+		}
+		if err := os.Symlink(alias, filepath.Join(target, "outputs")); err != nil {
+			t.Skip(err)
+		}
+		got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+		if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
+			t.Fatalf("lost linked output during unscoped retry: %+v", got)
+		}
+	}
+
+}
+
+func TestRemappedAssemblySkipsNonDirectoryBuildLinks(t *testing.T) {
 	project := t.TempDir()
-	target := filepath.Join(project, "actual")
-	if err := os.Mkdir(target, 0700); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(project, "shared", "apk", "app.apk"), "apk")
-	if err := os.Symlink("actual", filepath.Join(project, "build")); err != nil {
-		t.Skip(err)
-	}
-	if err := os.Symlink("../shared", filepath.Join(target, "outputs")); err != nil {
-		t.Skip(err)
+	writeFile(t, filepath.Join(project, "app", "build", "libs", "app.jar"), "app")
+	for _, target := range []string{"missing", "file"} {
+		module := filepath.Join(project, target)
+		if err := os.Mkdir(module, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if target == "file" {
+			writeFile(t, filepath.Join(module, target), "regular file")
+		}
+		if err := os.Symlink(target, filepath.Join(module, "build")); err != nil {
+			t.Skip(err)
+		}
 	}
 	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
-	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
-		t.Fatalf("lost linked output during unscoped retry: %+v", got)
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "app/build/libs/app.jar" {
+		t.Fatalf("unrelated link hid the only output: %+v", got)
+	}
+}
+
+func TestRemappedAssemblyWithNativeModuleName(t *testing.T) {
+	project := t.TempDir()
+	module := "app-\xff"
+	if filepath.Separator == '\\' {
+		t.Skip("Windows uses UTF-16 names")
+	}
+	if err := os.Mkdir(filepath.Join(project, module), 0700); err != nil {
+		t.Skip(err)
+	}
+	if _, err := os.Stat(filepath.Join(project, module)); err != nil {
+		t.Skip(err)
+	}
+	output := module + "/build/libs/app.jar"
+	writeFile(t, filepath.Join(project, output), "jar")
+	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != output {
+		t.Fatalf("lost native module name: %+v", got)
 	}
 }
