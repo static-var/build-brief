@@ -4,6 +4,7 @@ package reducer
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -29,5 +30,38 @@ func TestJUnitReportRejectsPipeWithoutWriter(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("opening a test report waited for a pipe writer")
+	}
+}
+
+func TestJUnitCheckoutWithSymlinkBeforeParent(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "app", "build")
+	writeGeneratedFile(t, filepath.Join(build, "test-results", "test", "TEST-Local.xml"), "<testsuite/>")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(project, "app"), link); err != nil {
+		t.Skip(err)
+	}
+	checkout := link + "/.."
+	if err := os.Chmod(build, 0111); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(build, 0700) })
+	for _, mode := range []string{"scoped", "unscoped"} {
+		t.Run(mode, func(t *testing.T) {
+			inv := analyzeSemanticInvocation([]string{"test"})
+			if mode == "scoped" {
+				inv.observeTask("> Task :app:test")
+			}
+			roots := &checkoutRoot{}
+			defer roots.close()
+			got := selectJUnitReportFilesWithRoot(checkout, time.Now().Add(-time.Minute), false, inv, roots)
+			if len(got.files) != 1 || got.files[0] != checkout+"/app/build/test-results/test/TEST-Local.xml" || got.errorCount != 0 {
+				t.Fatalf("lost checkout report: %+v", got)
+			}
+			data, _, err := readJUnitReport(got.rootedFiles[got.files[0]], new(bytes.Buffer))
+			if err != nil || string(data) != "<testsuite/>" {
+				t.Fatalf("wrong report: %q, %v", data, err)
+			}
+		})
 	}
 }

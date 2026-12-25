@@ -110,7 +110,17 @@ func (c *checkoutRoot) openReportDirectory(rel string) (*os.Root, error) {
 }
 
 func (c *checkoutRoot) checkName() error {
-	current, err := junitCheckoutInfo(filepath.Clean(c.project.Name()))
+	// Strip the trailing "/." used to open a directory, but keep parent
+	// steps so the kernel still resolves them relative to symlink targets.
+	name := c.project.Name()
+	if runtime.GOOS == "windows" {
+		name = filepath.Clean(name)
+	} else {
+		for len(name) > 1 && (strings.HasSuffix(name, "/") || strings.HasSuffix(name, "/.")) {
+			name = name[:len(name)-1]
+		}
+	}
+	current, err := junitCheckoutInfo(name)
 	if err != nil {
 		return err
 	}
@@ -243,8 +253,18 @@ type junitWalk struct {
 	roots        *checkoutRoot
 }
 
+func junitChildPath(base, rel string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(base, filepath.FromSlash(rel))
+	}
+	if rel == "." {
+		return base
+	}
+	return strings.TrimSuffix(base, "/") + "/" + rel
+}
+
 func (w *junitWalk) results(buildPath string) bool {
-	resultsPath := filepath.Join(buildPath, "test-results")
+	resultsPath := junitChildPath(buildPath, "test-results")
 	rel, err := filepath.Rel(w.projectDir, resultsPath)
 	if err != nil || !filepath.IsLocal(rel) {
 		return true
@@ -260,7 +280,7 @@ func (w *junitWalk) results(buildPath string) bool {
 		return true
 	}
 	defer w.roots.closeUnused(r)
-	return w.walk(resultsPath, r)
+	return w.walk(resultsPath, r, true)
 }
 
 func (c *checkoutRoot) closeUnused(r *os.Root) {
@@ -269,7 +289,7 @@ func (c *checkoutRoot) closeUnused(r *os.Root) {
 	}
 }
 
-func (w *junitWalk) walk(base string, r *os.Root) bool {
+func (w *junitWalk) walk(base string, r *os.Root, rooted bool) bool {
 	stopped := false
 	visit := func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -305,11 +325,11 @@ func (w *junitWalk) walk(base string, r *os.Root) bool {
 		}
 		return nil
 	}
-	if r == w.roots.project {
+	if !rooted {
 		_ = filepath.WalkDir(base, visit)
 	} else {
 		_ = fs.WalkDir(r.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
-			return visit(filepath.Join(base, filepath.FromSlash(rel)), entry, err)
+			return visit(junitChildPath(base, rel), entry, err)
 		})
 	}
 	return !stopped

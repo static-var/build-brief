@@ -1347,8 +1347,11 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 		return selection
 	}
 	w := junitWalk{projectDir: projectDir, threshold: startedAt.Add(-junitTimeSkew), freshOnly: freshOnly, matchesScope: matchesScope, onStale: onStale, selection: &selection, roots: root}
-	if matchesScope == nil || !canPruneJUnitBuildDirs(selectors) {
-		w.walk(projectDir, root.project)
+	// Path-based walkers clean each child name. A parent step after a
+	// symlink can then lead to a different checkout.
+	rooted := filepath.Separator == '/' && (strings.Contains(projectDir, "/../") || strings.HasSuffix(projectDir, "/.."))
+	if rooted || matchesScope == nil || !canPruneJUnitBuildDirs(selectors) {
+		w.walk(projectDir, root.project, rooted)
 		return selection
 	}
 	walkJUnitTestResultsDirs(projectDir, func(testResultsDir string, err error) bool {
