@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"strings"
@@ -39,12 +40,13 @@ type Options struct {
 }
 
 var (
-	currentDir         = os.Getwd
-	estimateFileTokens = tracking.EstimateFileTokens
-	runGradle          = runner.RunWithOptions
-	renderSummaryFn    = renderSummary
-	recordRun          = tracking.RecordRun
-	detectGlobalTools  = install.DetectGlobalTools
+	currentDir           = os.Getwd
+	estimateFileTokens   = tracking.EstimateFileTokens
+	estimateReaderTokens = tracking.EstimateReaderTokens
+	runGradle            = runner.RunWithOptions
+	renderSummaryFn      = renderSummary
+	recordRun            = tracking.RecordRun
+	detectGlobalTools    = install.DetectGlobalTools
 )
 
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -242,12 +244,19 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return runResult.ExitCode
 }
 
-// The capture is complete. Use separate readers so token counting can run while
-// stdout drains. Join before writing a warning because stdout and stderr can alias.
 func renderRawAndCountTokens(stdout io.Writer, path string) (tokens int, tokenErr, renderErr error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err, err
+	}
+	defer file.Close()
+
+	// Count the same capture even if pruning removes its name. ReadAt leaves the output offset alone.
 	var count sync.WaitGroup
-	count.Go(func() { tokens, tokenErr = estimateFileTokens(path) })
-	renderErr = output.RenderRaw(stdout, path)
+	count.Go(func() {
+		tokens, tokenErr = estimateReaderTokens(io.NewSectionReader(file, 0, math.MaxInt64))
+	})
+	_, renderErr = io.Copy(stdout, file)
 	count.Wait()
 	return
 }
