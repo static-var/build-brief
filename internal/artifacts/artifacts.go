@@ -1329,19 +1329,24 @@ func normalizeArtifactHint(hint string) string {
 
 func trimDirectoryArtifactSuffix(hint string) string {
 	// Measure boundaries in the original path. Unicode case conversion can change its byte length.
-	dot := -1
-	for i := 0; i < len(hint); i++ {
-		switch hint[i] {
-		case '.':
+	end, dot := len(hint), -1
+	for i := 0; i <= len(hint); i++ {
+		if i < len(hint) && hint[i] == '.' {
 			dot = i
-		case '/', '\\':
-			if dot >= 0 && (strings.EqualFold(hint[dot:i], ".framework") || strings.EqualFold(hint[dot:i], ".xcframework")) {
-				return hint[:i]
-			}
-			dot = -1
 		}
+		if dot < 0 || (i < len(hint) && hint[i] != '/' && hint[i] != '\\') {
+			continue
+		}
+		// An XCFramework takes precedence over an enclosing framework.
+		if strings.EqualFold(hint[dot:i], ".xcframework") {
+			return hint[:i]
+		}
+		if end == len(hint) && strings.EqualFold(hint[dot:i], ".framework") {
+			end = i
+		}
+		dot = -1
 	}
-	return hint
+	return hint[:end]
 }
 
 func resolveArtifactHintPath(projectDir, hint string) (string, bool) {

@@ -15,6 +15,8 @@ func TestNormalizeFrameworkHintUsesOriginalPathBoundaries(t *testing.T) {
 	for _, root := range []string{
 		"./build/İ/Foo.framework",
 		"./K/Bar.XCFramework",
+		"custom-output/Wrapper.framework/Kit.xcframework",
+		"./K/Foo.framework/Bar.XCFramework",
 		"/bad/\xff\xfe/Baz.framework",
 		"/abc/Thing.frameworK",
 	} {
