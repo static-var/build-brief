@@ -26,3 +26,30 @@ func TestStandardRootTreatsFrameworkAsOneArtifact(t *testing.T) {
 		t.Fatalf("unchanged bundle contents appear as new artifacts: %+v", unchanged)
 	}
 }
+
+func TestFrameworkHintParentSteps(t *testing.T) {
+	const wrapper = "custom-output/Wrapper.framework"
+	const kit = wrapper + "/Kit.xcframework"
+	for _, tc := range []struct{ suffix, want string }{
+		{"/../Info.plist", wrapper},
+		{`\..\Info.plist`, wrapper},
+		{"/..", wrapper},
+		{"/ios/./../Info.plist", kit},
+		{"/ios//../../Info.plist", wrapper},
+		{"/../../sibling.jar", ""},
+		{"/../../../../outside.jar", ""},
+	} {
+		if got := NormalizeHint(kit + tc.suffix); got != tc.want {
+			t.Errorf("NormalizeHint(%q) = %q, want %q", kit+tc.suffix, got, tc.want)
+		}
+	}
+	project := t.TempDir()
+	writeFile(t, filepath.Join(project, kit, "Info.plist"), "kit")
+	writeFile(t, filepath.Join(project, wrapper, "Info.plist"), "outer")
+	writeFile(t, filepath.Join(project, "custom-output/sibling.jar"), "sibling")
+	hints := []string{kit + "/../Info.plist", kit + "/../../sibling.jar"}
+	got := FindAvailableWithMetadata(project, hints)
+	if len(got.Artifacts) != 1 || !containsArtifact(got.Artifacts, "FRAMEWORK", wrapper) {
+		t.Fatalf("unexpected navigated hints: %+v", got)
+	}
+}

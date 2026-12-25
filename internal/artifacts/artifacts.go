@@ -228,7 +228,7 @@ func absoluteCleanPath(path string) (string, bool) {
 }
 
 func pathWithin(root, path string) bool {
-	// Both paths are clean and absolute. Windows compares path components without regard to case.
+	// Both paths are clean. Windows compares path components without regard to case.
 	if filepath.Separator == '/' && !strings.HasPrefix(path, root) {
 		return false
 	}
@@ -1323,13 +1323,12 @@ func normalizeArtifactHint(hint string) string {
 	hint = strings.TrimSpace(hint)
 	hint = strings.TrimPrefix(hint, "file://")
 	hint = strings.Trim(hint, `"'()[]{}<>`)
-	hint = strings.TrimRight(hint, ".,;:")
-	hint = strings.TrimRight(hint, `/\`)
-	hint = trimDirectoryArtifactSuffix(hint)
-	return hint
+	return trimDirectoryArtifactSuffix(hint)
 }
 
-func trimDirectoryArtifactSuffix(hint string) string {
+func trimDirectoryArtifactSuffix(raw string) string {
+	hint := strings.TrimRight(raw, ".,;:")
+	hint = strings.TrimRight(hint, `/\`)
 	// Measure boundaries in the original path. Unicode case conversion can change its byte length.
 	end, dot := len(hint), -1
 	for i := 0; i <= len(hint); i++ {
@@ -1341,14 +1340,34 @@ func trimDirectoryArtifactSuffix(hint string) string {
 		}
 		// An XCFramework takes precedence over an enclosing framework.
 		if strings.EqualFold(hint[dot:i], ".xcframework") {
-			return hint[:i]
+			if !leavesBundle(raw[i:]) {
+				return hint[:i]
+			}
+			// Fall back only to a native ancestor. Mixed separators can otherwise redirect the lookup.
+			if end == len(hint) || !pathWithin(filepath.Clean(hint[:end]), filepath.Clean(hint[:i])) {
+				return ""
+			}
+			break
 		}
 		if end == len(hint) && strings.EqualFold(hint[dot:i], ".framework") {
 			end = i
 		}
 		dot = -1
 	}
+	if end < len(hint) && leavesBundle(raw[end:]) {
+		return ""
+	}
 	return hint[:end]
+}
+
+// Check for a parent step out of the bundle without redirecting lookup to another path.
+func leavesBundle(suffix string) bool {
+	if !strings.Contains(suffix, "..") {
+		return false
+	}
+	suffix = strings.TrimLeft(strings.TrimRight(suffix, ",;:"), `/\`)
+	relative := filepath.Clean(strings.ReplaceAll(suffix, `\`, "/"))
+	return relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
