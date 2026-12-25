@@ -1208,17 +1208,23 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 }
 
 func readJUnitReport(path string, buffer *bytes.Buffer) ([]byte, bool, error) {
-	file, err := os.Open(path)
+	// Open without waiting for a writer, then check the actual target of any symlink.
+	file, err := os.OpenFile(path, os.O_RDONLY|reportNonblock, 0)
 	if err != nil {
 		return nil, false, err
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("expected a regular JUnit report file")
+	}
 
 	buffer.Reset()
-	if buffer.Cap() == 0 {
-		if info, err := file.Stat(); err == nil && info.Size() > 0 {
-			buffer.Grow(int(min(info.Size(), int64(maxJUnitFileBytes)+1)) + bytes.MinRead)
-		}
+	if buffer.Cap() == 0 && info.Size() > 0 {
+		buffer.Grow(int(min(info.Size(), int64(maxJUnitFileBytes)+1)) + bytes.MinRead)
 	}
 	_, err = buffer.ReadFrom(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
 	if err != nil {
@@ -1333,7 +1339,7 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 				return fs.SkipAll
 			}
 			if freshOnly {
-				// readJUnitReport uses os.Open, which follows symlinks. Stat gives
+				// readJUnitReport follows symlinks. Stat gives
 				// freshness the same target metadata and surfaces broken links.
 				info, err := os.Stat(path)
 				if err != nil {
