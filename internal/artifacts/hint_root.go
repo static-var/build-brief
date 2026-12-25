@@ -126,90 +126,26 @@ func buildSuffix(root *os.Root, target string, names ...string) (string, bool) {
 	return "", false
 }
 
-// A failed identity check on a case variant can mean the checkout moved.
-// Accept a distinct sibling only if both names exist in the same parent.
-func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
-	sep := string(filepath.Separator)
-	for _, name := range []string{c.hintRoot.Name(), c.hintAlias} {
-		prefix, folded := buildPrefix(target, name)
-		if !folded {
-			continue
-		}
-		parent, err := os.OpenRoot(filepath.Dir(name))
-		if err != nil {
-			return nil, fs.ErrPermission
-		}
-		defer parent.Close()
-		original, other := filepath.Base(name), filepath.Base(prefix)
-		if !matchesRoot(parent, filepath.Dir(prefix)) || !sameDirectory(parent, original, c.hintRoot) {
-			return nil, fs.ErrPermission
-		}
-		if !hasBothNames(parent, original, other) {
-			return nil, fs.ErrPermission
-		}
-		info, err := parent.Lstat(other)
-		if err != nil || !info.IsDir() {
-			return nil, fs.ErrPermission
-		}
-		sibling, err := openBundleDirectory(parent, other, info)
-		if err != nil {
-			return nil, fs.ErrPermission
-		}
-		defer sibling.Close()
-		return sibling.OpenRoot("." + target[len(prefix):] + sep + ".")
-	}
-	return os.OpenRoot(target + sep + ".")
-}
-
-func hasBothNames(parent *os.Root, original, other string) bool {
-	if original == other {
-		return false
-	}
-	dir, err := parent.Open(".")
-	if err != nil {
-		return false
-	}
-	defer dir.Close()
-	var foundOriginal, foundOther bool
-	for {
-		names, err := dir.Readdirnames(128)
-		for _, name := range names {
-			foundOriginal = foundOriginal || name == original
-			foundOther = foundOther || name == other
-		}
-		if foundOriginal && foundOther {
-			return true
-		}
-		if err != nil {
-			return false
-		}
-	}
-}
-
 // Resolve the link text once. The build link itself can change mid-scan.
 func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
 	project := c.hintRoot
 	parent := filepath.Dir(rel)
 	sep := string(filepath.Separator)
-	name := target
+	var dir *os.Root
+	var err error
 	if filepath.IsAbs(target) {
 		target = absoluteBuildPath(target)
 		if local, ok := buildSuffix(project, target, project.Name(), c.hintAlias); ok {
-			name = local
-			if up, err := filepath.Rel(parent, "."); err == nil && up != "." {
-				name = up + sep + name
-			}
+			dir, err = project.OpenRoot(local + sep + ".")
 		}
-	}
-	var dir *os.Root
-	var err error
-	if filepath.IsAbs(name) {
-		dir, err = c.openAbsoluteBuild(target)
+		if dir == nil {
+			dir, err = c.openAbsoluteBuild(target)
+		}
 	} else {
-		local := parent + sep + name
+		local := parent + sep + target
 		dir, err = project.OpenRoot(local + sep + ".")
 		if err != nil {
-			dir, err = fsutil.OpenRelativeBuildTarget(project, parent, name)
+			dir, err = fsutil.OpenRelativeBuildTarget(project, parent, target)
 		}
 		target = project.Name() + sep + local
 	}
