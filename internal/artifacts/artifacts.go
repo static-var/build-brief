@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 )
 
 const (
@@ -176,7 +175,7 @@ func (c *artifactCollector) addError(path string, err error) {
 	}
 	scanError := sanitizeScanErrorText(c.projectDir, err.Error())
 	message := relativeScanPath(c.projectDir, path) + ": " + scanError
-	if strings.IndexFunc(message, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+	if strings.IndexFunc(message, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
 		message = strconv.Quote(message)
 	}
 	if c.metadata.ErrorBytes+int64(len(message)) > maxScanErrorBytes {
