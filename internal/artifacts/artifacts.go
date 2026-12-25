@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"build-brief/internal/fsutil"
 )
 
 const (
@@ -253,32 +251,6 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 
 func (c *artifactCollector) isHintCoveredExact(path string) bool {
 	return c.coveredHints[path]
-}
-
-func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) bool {
-	if c.coveredHints[path] {
-		return false
-	}
-	for existing, covered := range c.coveredHints {
-		if !covered || existing == path || !strings.EqualFold(existing, path) {
-			continue
-		}
-		if len(c.scope) > 0 && !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, existing)}) {
-			continue
-		}
-		if c.sameHintFile(existing, info) {
-			return false
-		}
-	}
-	for _, claimed := range c.claimedHints {
-		if claimed.path == path {
-			return false
-		}
-		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && fsutil.SameFile(claimed.info, info) {
-			return false
-		}
-	}
-	return true
 }
 
 func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) bool {
