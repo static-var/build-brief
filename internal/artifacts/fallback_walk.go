@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"build-brief/internal/fsutil"
@@ -90,18 +89,7 @@ func (c *artifactCollector) walkOutputRoot(path string, hints []string, visit fu
 		walkArtifactRoot(path, c, hints, visit)
 		return
 	}
-	var dir *directHint
-	var err error
-	if link := c.linkedBuild; link != nil && link.search != nil {
-		dir, err = link.openSearchOutput(path)
-		if dir != nil {
-			// Bundle metadata must use the same verified output as the walk.
-			c.linkedBuild = &linkedBuildRoot{dir: path, root: dir.root}
-			defer func() { c.linkedBuild = link }()
-		}
-	} else {
-		dir, err = c.openOutputDirectory(path)
-	}
+	dir, err := c.openOutputDirectory(path)
 	if dir == nil {
 		c.setCoverage(path, hints, false)
 		c.addError(path, err)
@@ -109,21 +97,4 @@ func (c *artifactCollector) walkOutputRoot(path string, hints []string, visit fu
 	}
 	defer dir.close()
 	walkArtifactEntries(path, c, hints, dir, visit)
-}
-
-func (link *linkedBuildRoot) openSearchOutput(path string) (*directHint, error) {
-	rel, err := filepath.Rel(link.dir, path)
-	if err != nil {
-		return nil, err
-	}
-	root, err := link.search.OpenRoot(rel)
-	if root == nil {
-		return nil, err
-	}
-	info, err := root.Stat(".")
-	if err != nil {
-		root.Close()
-		return nil, err
-	}
-	return &directHint{root: root, info: info}, nil
 }

@@ -145,7 +145,8 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	writeFile(t, filepath.Join(classes, "Other.class"), "other")
 	writeFile(t, filepath.Join(classes, "Another.class"), "another")
 	var changed, generated int
-	scanBuildDir(build, project, time.Time{}, Snapshot{}, c, nil, &changed, &generated)
+	// Keep the generated scan from supplying files to the availability check.
+	scanBuildDir(build, project, time.Time{}, Snapshot{}, c.fallbackCollector(nil), nil, &changed, &generated)
 	if changed != 1 {
 		t.Errorf("counted classes in a different checkout: %d", changed)
 	}
@@ -509,16 +510,20 @@ func TestLinkedOutputsUnderSearchOnlyDirectory(t *testing.T) {
 		t.Fatalf("lost an accessible output: %+v", got)
 	}
 }
+
 func TestCaseVariantOutputAfterBuildRename(t *testing.T) {
 	project := t.TempDir()
 	build := filepath.Join(project, "build")
 	target := filepath.Join(project, "real")
 	variant := filepath.Join(project, "REAL")
 	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "apk")
+	writeFile(t, filepath.Join(target, "shared/kotlin-classes/App.class"), "cls")
 	want := int64(3)
+	wantClasses := 1
 	if err := os.Mkdir(variant, 0700); err == nil {
 		writeFile(t, filepath.Join(variant, "shared/apk/app.apk"), "distinct")
 		want = 8
+		wantClasses = 0 // ReAl is absent on a case-sensitive volume.
 	} else if !os.IsExist(err) {
 		t.Fatal(err)
 	}
@@ -526,6 +531,9 @@ func TestCaseVariantOutputAfterBuildRename(t *testing.T) {
 		t.Skip(err)
 	}
 	if err := os.Symlink("../REAL/shared", filepath.Join(target, "outputs")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("../ReAl/shared", filepath.Join(target, "tmp")); err != nil {
 		t.Skip(err)
 	}
 	c := newArtifactCollector(project)
@@ -539,6 +547,10 @@ func TestCaseVariantOutputAfterBuildRename(t *testing.T) {
 	link.dir, c.linkedBuild = build, link
 	if err := os.Rename(target, target+"-old"); err != nil {
 		t.Skip(err)
+	}
+	classes := filepath.Join(build, "tmp/kotlin-classes")
+	if got := c.countChangedFiles(classes, time.Time{}, false, false, nil, true); got != wantClasses {
+		t.Errorf("after rename, got %d Kotlin classes, want %d", got, wantClasses)
 	}
 	writeFile(t, filepath.Join(target, "shared/apk/app.apk"), "replacement")
 	root, rel, err := c.artifactLocation(filepath.Join(build, "outputs/apk/app.apk"))

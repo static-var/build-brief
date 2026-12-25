@@ -4,7 +4,7 @@ package fsutil
 
 import (
 	"os"
-	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,7 +16,7 @@ func WalkConfinedFiles(project *os.Root, rel string, visit func(string, os.FileI
 	if dir == nil {
 		return
 	}
-	walkOpenedFiles(dir, project, rel, visit)
+	walkOpenedFiles(dir, visit)
 }
 
 // WalkFiles skips directory links, including a link at the walk root.
@@ -25,13 +25,17 @@ func WalkFiles(path string, visit func(string, os.FileInfo)) {
 	if err != nil {
 		return
 	}
-	walkOpenedFiles(dir, nil, path, visit)
+	walkOpenedFiles(dir, visit)
 }
 
-func walkOpenedFiles(dir *os.File, project *os.Root, rel string, visit func(string, os.FileInfo)) {
-	defer dir.Close()
+func walkOpenedFiles(dir *os.File, visit func(string, os.FileInfo)) {
 	var walk func(*os.File, string, int)
 	walk = func(parent *os.File, prefix string, depth int) {
+		defer func() {
+			if parent != nil {
+				parent.Close()
+			}
+		}()
 		entries, _ := parent.Readdir(-1)
 		for _, info := range entries {
 			if info.Mode()&os.ModeSymlink != 0 {
@@ -43,25 +47,45 @@ func walkOpenedFiles(dir *os.File, project *os.Root, rel string, visit func(stri
 				continue
 			}
 			childPath := prefix + name + "/"
-			if depth >= 16 {
-				// Bound open descriptors even for very deep generated trees.
-				path := filepath.Join(rel, childPath)
-				if project != nil {
-					walkRootedFiles(project, path, childPath, visit)
-				} else {
-					walkPathFiles(path, childPath, visit)
-				}
+			var child *os.File
+			if parent == nil {
+				child = reopenWalkDir(dir, childPath, info)
+			} else {
+				child, _ = openChildDir(parent, name)
+			}
+			if child == nil {
 				continue
 			}
-			child, err := openChildDir(parent, name)
-			if err != nil {
-				continue
+			// Drop deep parents before descending. Reopen siblings relative
+			// to the selected output, never its live pathname.
+			if depth >= 16 && parent != nil {
+				parent.Close()
+				parent = nil
 			}
 			walk(child, childPath, depth+1)
-			child.Close()
 		}
 	}
 	walk(dir, "", 0)
+}
+
+func reopenWalkDir(root *os.File, path string, expected os.FileInfo) *os.File {
+	dir := root
+	for name := range strings.SplitSeq(strings.TrimSuffix(path, "/"), "/") {
+		next, err := openChildDir(dir, name)
+		if dir != root {
+			dir.Close()
+		}
+		if err != nil {
+			return nil
+		}
+		dir = next
+	}
+	current, err := dir.Stat()
+	if err != nil || !os.SameFile(current, expected) {
+		dir.Close()
+		return nil
+	}
+	return dir
 }
 
 func openChildDir(parent *os.File, name string) (*os.File, error) {

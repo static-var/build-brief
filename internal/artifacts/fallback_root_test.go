@@ -337,6 +337,8 @@ func TestRemappedRetryThroughSearchOnlyBuild(t *testing.T) {
 	}
 
 	t.Run("temporary replacement", func(t *testing.T) {
+		const bundle = "app/build/libs/sub/Kit.framework"
+		writeFile(t, filepath.Join(project, bundle, "Versions/A/Kit"), "binary")
 		c := newArtifactCollector(project)
 		c.pinHints()
 		defer c.closeHints()
@@ -354,8 +356,56 @@ func TestRemappedRetryThroughSearchOnlyBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		if c.metadata.ErrorCount != 0 || len(c.artifacts) != 1 || c.artifacts[0].Path != jar {
+		if c.metadata.ErrorCount != 0 || len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "JAR", jar) ||
+			!containsArtifact(c.artifacts, "FRAMEWORK", bundle) {
 			t.Fatalf("lost the original build: %+v, %+v", c.artifacts, c.metadata)
 		}
 	})
+}
+
+func TestSearchOnlyBuildCannotHideSecondOutput(t *testing.T) {
+	for _, link := range []string{"../../shared", "inside", "absolute", "unverified"} {
+		t.Run(link, func(t *testing.T) {
+			project := t.TempDir()
+			build := filepath.Join(project, "app", "build")
+			writeFile(t, filepath.Join(build, "libs/app.jar"), "original")
+			target := link
+			output := filepath.Join(project, "shared")
+			switch link {
+			case "inside":
+				output = filepath.Join(build, link)
+			case "absolute":
+				target = output
+			case "unverified":
+				target = t.TempDir()
+				output = target
+			}
+			writeFile(t, filepath.Join(output, "apk/app.apk"), "apk")
+			if err := os.Symlink(target, filepath.Join(build, "outputs")); err != nil {
+				t.Skip(err)
+			}
+			if err := os.Chmod(build, 0111); err != nil {
+				t.Skip(err)
+			}
+			defer os.Chmod(build, 0700)
+			if _, err := os.ReadDir(build); !os.IsPermission(err) {
+				t.Skip("requires a searchable directory without read access")
+			}
+			c := newArtifactCollector(project)
+			c.pinHints()
+			defer c.closeHints()
+			c.collectFallback(nil)
+			if link == "unverified" {
+				if c.metadata.ErrorCount == 0 || len(c.artifacts) != 1 {
+					t.Fatalf("unsafe alias did not invalidate uniqueness: %+v, %+v", c.artifacts, c.metadata)
+				}
+			} else if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "APK", "app/build/outputs/apk/app.apk") {
+				t.Fatalf("incomplete search: %+v, %+v", c.artifacts, c.metadata)
+			}
+			got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+			if len(got.Artifacts) != 0 {
+				t.Fatalf("incomplete scan selected a unique output: %+v", got)
+			}
+		})
+	}
 }

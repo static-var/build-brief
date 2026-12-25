@@ -12,7 +12,11 @@ func OpenPinnedDir(root *os.Root, _ *os.File, rel string) (*os.File, error) {
 }
 
 // Platforms without a separate search handle require a readable root.
-type SearchDirectory = os.Root
+type SearchDirectory struct{ *os.Root }
+
+func (d *SearchDirectory) OpenDir(rel string) (*os.File, error) {
+	return d.Open(rel)
+}
 
 func OpenSearchDirectory(_ *os.Root, _ string, _ os.FileInfo) (*SearchDirectory, error) {
 	return nil, os.ErrPermission
