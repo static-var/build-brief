@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -165,7 +166,7 @@ func RecordRun(record Record) error {
 		}
 
 		cutoff := time.Now().AddDate(0, 0, -retentionDays)
-		filtered := make([]Record, 0, len(records)+1)
+		filtered := records[:0]
 		for _, existing := range records {
 			if existing.Timestamp.After(cutoff) {
 				existing.Command = gradle.SanitizeTrackingLine(existing.Command)
@@ -189,7 +190,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 		return Report{}, err
 	}
 
-	filtered := make([]Record, 0, len(records))
+	filtered := records[:0]
 	for _, record := range records {
 		if projectPath != "" && filepath.Clean(record.ProjectPath) != filepath.Clean(projectPath) {
 			continue
@@ -214,7 +215,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 		if len(filtered) > recentLimit {
 			filtered = filtered[:recentLimit]
 		}
-		report.Recent = filtered
+		report.Recent = slices.Clone(filtered)
 	}
 
 	return report, nil
@@ -517,13 +518,13 @@ func loadRecords(path string) ([]Record, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 
 		var record Record
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
+		if err := json.Unmarshal(line, &record); err != nil {
 			continue
 		}
 		records = append(records, record)
@@ -932,13 +933,17 @@ func writeRecords(path string, records []Record) (err error) {
 		return err
 	}
 
-	encoder := json.NewEncoder(file)
+	buffer := bufio.NewWriterSize(file, 64*1024)
+	encoder := json.NewEncoder(buffer)
 	for _, record := range records {
 		if err := encodeTrackingRecord(encoder, record); err != nil {
 			return err
 		}
 	}
 
+	if err := buffer.Flush(); err != nil {
+		return err
+	}
 	if err := file.Sync(); err != nil {
 		return err
 	}
