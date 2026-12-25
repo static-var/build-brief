@@ -89,23 +89,101 @@ func absoluteBuildPath(target string) string {
 	return volume + sep + strings.Join(kept, sep)
 }
 
-// Strip only a verified prefix. A suffix can contain a link followed by "..".
-func buildSuffix(root *os.Root, target string, names ...string) (string, bool) {
+// Match whole components without cleaning parent steps in the suffix.
+func buildPrefix(target, name string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
 	sep := string(filepath.Separator)
+	base := strings.TrimSuffix(name, sep)
+	if strings.HasPrefix(target, base) && (len(target) == len(base) || target[len(base)] == filepath.Separator) {
+		return base, true
+	}
+	// Folded names can have different byte lengths.
+	remaining := strings.Count(base, sep)
+	for i, ch := range target {
+		if ch == filepath.Separator {
+			if remaining == 0 {
+				target = target[:i]
+				break
+			}
+			remaining--
+		}
+	}
+	return target, strings.EqualFold(target, base)
+}
+
+func buildSuffix(root *os.Root, target string, names ...string) (string, bool) {
 	for _, name := range names {
-		if name == "" {
+		prefix, ok := buildPrefix(target, name)
+		if !ok {
 			continue
 		}
-		base := strings.TrimSuffix(name, sep)
-		if len(target) < len(base) || len(target) > len(base) && target[len(base)] != filepath.Separator {
-			continue
-		}
-		prefix := target[:len(base)]
-		if prefix == base || filepath.Separator == '\\' && strings.EqualFold(prefix, base) && matchesRoot(root, prefix) {
-			return "." + target[len(base):], true
+		if prefix == strings.TrimSuffix(name, string(filepath.Separator)) || matchesRoot(root, prefix) {
+			return "." + target[len(prefix):], true
 		}
 	}
 	return "", false
+}
+
+// A failed identity check on a case variant can mean the checkout moved.
+// Accept a distinct sibling only if both names exist in the same parent.
+func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
+	sep := string(filepath.Separator)
+	for _, name := range []string{c.hintRoot.Name(), c.hintAlias} {
+		prefix, folded := buildPrefix(target, name)
+		if !folded {
+			continue
+		}
+		parent, err := os.OpenRoot(filepath.Dir(name))
+		if err != nil {
+			return nil, fs.ErrPermission
+		}
+		defer parent.Close()
+		original, other := filepath.Base(name), filepath.Base(prefix)
+		if !matchesRoot(parent, filepath.Dir(prefix)) || !sameDirectory(parent, original, c.hintRoot) {
+			return nil, fs.ErrPermission
+		}
+		if !hasBothNames(parent, original, other) {
+			return nil, fs.ErrPermission
+		}
+		info, err := parent.Lstat(other)
+		if err != nil || !info.IsDir() {
+			return nil, fs.ErrPermission
+		}
+		sibling, err := openBundleDirectory(parent, other, info)
+		if err != nil {
+			return nil, fs.ErrPermission
+		}
+		defer sibling.Close()
+		return sibling.OpenRoot("." + target[len(prefix):] + sep + ".")
+	}
+	return os.OpenRoot(target + sep + ".")
+}
+
+func hasBothNames(parent *os.Root, original, other string) bool {
+	if original == other {
+		return false
+	}
+	dir, err := parent.Open(".")
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	var foundOriginal, foundOther bool
+	for {
+		names, err := dir.Readdirnames(128)
+		for _, name := range names {
+			foundOriginal = foundOriginal || name == original
+			foundOther = foundOther || name == other
+		}
+		if foundOriginal && foundOther {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
 }
 
 // Resolve the link text once. The build link itself can change mid-scan.
@@ -126,7 +204,7 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 	var dir *os.Root
 	var err error
 	if filepath.IsAbs(name) {
-		dir, err = os.OpenRoot(name + sep + ".")
+		dir, err = c.openAbsoluteBuild(target)
 	} else {
 		local := parent + sep + name
 		dir, err = project.OpenRoot(local + sep + ".")

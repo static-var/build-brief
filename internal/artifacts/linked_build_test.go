@@ -426,3 +426,34 @@ func TestBuildTargetInDistinctCaseVariantCheckout(t *testing.T) {
 		t.Fatalf("case-only match selected a different checkout: %v, %v", info, err)
 	}
 }
+
+func TestCaseVariantBuildCannotReopenReplacedCheckout(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	alias := filepath.Join(base, "alias")
+	writeFile(t, filepath.Join(project, "out/app.jar"), "jar")
+	if err := os.Symlink(project, alias); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(alias)
+	c.pinHints()
+	defer c.closeHints()
+	if c.hintAlias == "" {
+		t.Fatal("missing verified checkout name")
+	}
+	variant := filepath.Join(filepath.Dir(c.hintAlias), "PROJECT", "out")
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(variant, "app.jar"), "replacement")
+	link, err := c.openBuildLink("build", variant)
+	if err == nil {
+		defer link.root.Close()
+		info, statErr := link.root.Stat("app.jar")
+		if statErr != nil || info.Size() != 3 {
+			t.Fatalf("case-only prefix reopened the replacement: %v, %v", info, statErr)
+		}
+	} else if !os.IsPermission(err) {
+		t.Fatalf("unexpected identity error: %v", err)
+	}
+}
