@@ -2,6 +2,7 @@ package reducer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -1104,8 +1105,10 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 	passedCount := 0
 	failedCount := 0
+	var buffer bytes.Buffer
+	var suite junitTestSuite
 	for _, path := range selection.files {
-		content, truncated, err := readJUnitReport(path)
+		content, truncated, err := readJUnitReport(path, &buffer)
 		if err != nil {
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
@@ -1116,8 +1119,10 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			continue
 		}
 
-		var suite junitTestSuite
+		clear(suite.TestCases)
+		suite.TestCases = suite.TestCases[:0]
 		if err := xml.Unmarshal(content, &suite); err != nil {
+			suite = junitTestSuite{}
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
 		}
@@ -1166,21 +1171,27 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 }
 
-func readJUnitReport(path string) ([]byte, bool, error) {
+func readJUnitReport(path string, buffer *bytes.Buffer) ([]byte, bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, false, err
 	}
 	defer file.Close()
 
-	content, err := io.ReadAll(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
+	buffer.Reset()
+	if buffer.Cap() == 0 {
+		if info, err := file.Stat(); err == nil && info.Size() > 0 {
+			buffer.Grow(int(min(info.Size(), int64(maxJUnitFileBytes)+1)) + bytes.MinRead)
+		}
+	}
+	_, err = buffer.ReadFrom(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
 	if err != nil {
 		return nil, false, err
 	}
-	if len(content) > maxJUnitFileBytes {
+	if buffer.Len() > maxJUnitFileBytes {
 		return nil, true, nil
 	}
-	return content, false, nil
+	return buffer.Bytes(), false, nil
 }
 
 func addJUnitScanError(metadata *JUnitScanMetadata, projectDir, path string, err error) {
