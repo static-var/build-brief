@@ -408,6 +408,52 @@ func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
 	}
 }
 
+func TestPartialBundleErrorsUnderExcludedDirectory(t *testing.T) {
+	root := t.TempDir()
+	const hidden = "hidden"
+	for i := range maxBundleEvidenceMembers + 1 {
+		writeFile(t, filepath.Join(root, fmt.Sprintf("visible-%03d", i)), "old")
+	}
+	walk := func(capture bool) func(string, fs.WalkDirFunc) error {
+		return func(root string, visit fs.WalkDirFunc) error {
+			dir := filepath.Join(root, hidden)
+			if capture {
+				visit(dir, nil, fs.ErrPermission)
+			} else {
+				for i := range maxBundleEvidenceDirs + 1 {
+					visit(filepath.Join(dir, fmt.Sprint(i)), nil, fs.ErrPermission)
+				}
+			}
+			return filepath.WalkDir(root, visit)
+		}
+	}
+	start := time.Now()
+	before := directorySnapshot(root, start, true, nil, nil, walk(true))
+	check := func(want bool) {
+		t.Helper()
+		after := directorySnapshot(root, start, false, before.bundle, nil, walk(false))
+		if snapshotChanged(before, after, start) != want {
+			t.Fatalf("expected change=%t with errors confined to an excluded subtree", want)
+		}
+	}
+	check(false)
+	last := filepath.Join(root, fmt.Sprintf("visible-%03d", maxBundleEvidenceMembers))
+	writeFile(t, last, "rewritten")
+	check(true)
+	lost := func(root string, visit fs.WalkDirFunc) error {
+		return walk(false)(root, func(path string, entry fs.DirEntry, err error) error {
+			if path == last {
+				return visit(path, entry, fs.ErrPermission)
+			}
+			return visit(path, entry, err)
+		})
+	}
+	after := directorySnapshot(root, start, false, before.bundle, nil, lost)
+	if snapshotChanged(before, after, start) {
+		t.Error("an additional read error outside the excluded directory was counted as a rewrite")
+	}
+}
+
 func TestPartialDirectoryReadRetainsReturnedFiles(t *testing.T) {
 	root := t.TempDir()
 	for i := range maxBundleEvidenceMembers {

@@ -355,6 +355,7 @@ type bundleSnapshotEvidence struct {
 	rootModTimeUnixNano int64
 	members             []bundleMemberSnapshot
 	overflowSum         uint64
+	overflowComparable  bool
 	visibility          bundleVisibility
 }
 
@@ -383,20 +384,6 @@ func (b *bundleVisibility) excluded(path string) bool {
 		}
 	}
 	return false
-}
-
-// A rescan can compare the fingerprint only if it could read every
-// previously visible subtree. Newly visible subtrees are excluded.
-func (b *bundleVisibility) covers(before *bundleVisibility) bool {
-	if b.incomplete || before.incomplete {
-		return false
-	}
-	for _, path := range b.unreadable {
-		if !before.excluded(path) {
-			return false
-		}
-	}
-	return true
 }
 
 type SnapshotEntry struct {
@@ -1330,7 +1317,7 @@ func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
 		if before.bundle.rootModTimeUnixNano != current.bundle.rootModTimeUnixNano {
 			return true
 		}
-		if before.bundle.overflowSum != current.bundle.overflowSum && current.bundle.visibility.covers(&before.bundle.visibility) {
+		if current.bundle.overflowComparable && before.bundle.overflowSum != current.bundle.overflowSum {
 			return true
 		}
 		return bundleMembersChanged(before.bundle.members, current.bundle)
@@ -1596,6 +1583,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 	var fileCount, dirCount int
 	var overflowSum uint64
 	var visibility bundleVisibility
+	overflowComparable := baseline != nil && !baseline.visibility.incomplete
 	baselineVisibility := &visibility
 	if baseline != nil {
 		baselineVisibility = &baseline.visibility
@@ -1603,7 +1591,13 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 	readError := func(path string, err error) {
 		summary.partial = true
 		if captureEvidence || baseline != nil {
-			visibility.omit(strings.TrimPrefix(path, rootDir))
+			rel := strings.TrimPrefix(path, rootDir)
+			// Errors under a previously excluded directory do not hide
+			// any file that contributed to the baseline fingerprint.
+			if overflowComparable && !baseline.visibility.excluded(rel) {
+				overflowComparable = false
+			}
+			visibility.omit(rel)
 		}
 		if reportError != nil {
 			reportError(path, err)
@@ -1642,19 +1636,20 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			member.sizeBytes = info.Size()
 			summary.SizeBytes += member.sizeBytes
 			summary.ModTimeUnixNano = max(summary.ModTimeUnixNano, modTime)
-			if !known && (!captureEvidence || fileCount >= maxBundleEvidenceMembers) {
-				if !captureEvidence && baseline == nil {
-					return nil
-				}
-				if !baselineVisibility.incomplete && !baselineVisibility.excluded(rel) {
-					overflowSum ^= maphash.Comparable(bundleSeed, member)
-					return nil
-				}
-				// A partial directory read can return files. Track them by name
-				// so that newly visible siblings cannot simulate a rebuild.
-				if !captureEvidence || fileCount >= maxBundleEvidenceMembers+maxBundlePartialMembers {
-					return nil
-				}
+			if !captureEvidence && baseline == nil {
+				return nil
+			}
+			included := !baselineVisibility.incomplete && !baselineVisibility.excluded(rel)
+			if included {
+				overflowSum ^= maphash.Comparable(bundleSeed, member)
+			}
+			// Reserve extra records for files returned by a partial read.
+			limit := maxBundleEvidenceMembers
+			if !included {
+				limit += maxBundlePartialMembers
+			}
+			if !known && (!captureEvidence || fileCount >= limit) {
+				return nil
 			}
 			fileCount++
 		}
@@ -1667,6 +1662,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			rootModTimeUnixNano: initialModTime.UnixNano(),
 			members:             members,
 			overflowSum:         overflowSum,
+			overflowComparable:  overflowComparable,
 			visibility:          visibility,
 		}
 	}
