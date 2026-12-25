@@ -22,6 +22,7 @@ import (
 const (
 	logReadBufferSize   = 64 * 1024
 	maxReducerLineBytes = 1 << 20
+	initialLineCapacity = 4 * 1024
 )
 
 var (
@@ -320,6 +321,7 @@ type artifactHintCollector struct {
 	hints         []string
 	seen          map[string]struct{}
 	retainedBytes int
+	worst         int // index of the lowest-ranked hint, or -1 when unknown
 	metadata      ArtifactHintScanMetadata
 }
 
@@ -327,6 +329,7 @@ func newArtifactHintCollector() *artifactHintCollector {
 	return &artifactHintCollector{
 		hints: make([]string, 0, maxArtifactHints),
 		seen:  make(map[string]struct{}, maxArtifactHints),
+		worst: -1,
 	}
 }
 
@@ -354,13 +357,8 @@ func (c *artifactHintCollector) add(hint string) {
 		return
 	}
 
-	worst := 0
-	for i := 1; i < len(c.hints); i++ {
-		if artifactHintLess(c.hints[worst], c.hints[i]) {
-			worst = i
-		}
-	}
-	if len(c.hints) == 0 || !artifactHintLess(hint, c.hints[worst]) {
+	worst := c.worstIndex()
+	if worst < 0 || !artifactHintLess(hint, c.hints[worst]) {
 		c.metadata.Truncated = true
 		return
 	}
@@ -373,7 +371,21 @@ func (c *artifactHintCollector) add(hint string) {
 	c.retain(worst, hint)
 }
 
+func (c *artifactHintCollector) worstIndex() int {
+	if c.worst >= 0 || len(c.hints) == 0 {
+		return c.worst
+	}
+	c.worst = 0
+	for i := 1; i < len(c.hints); i++ {
+		if artifactHintLess(c.hints[c.worst], c.hints[i]) {
+			c.worst = i
+		}
+	}
+	return c.worst
+}
+
 func (c *artifactHintCollector) retain(index int, hint string) {
+	c.worst = -1
 	if index == len(c.hints) {
 		c.hints = append(c.hints, hint)
 	} else {
@@ -551,7 +563,7 @@ func Reduce(command gradle.Command, result runner.Result) (Summary, error) {
 // the reducer still receives all ordinary lines, including long compiler
 // lines up to maxReducerLineBytes.
 func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) error {
-	line := make([]byte, 0, maxReducerLineBytes)
+	line := make([]byte, 0, initialLineCapacity)
 	lineBytes := int64(0)
 	truncated := false
 	for {
