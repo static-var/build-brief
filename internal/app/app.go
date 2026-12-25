@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"build-brief/internal/config"
@@ -156,19 +157,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 
-	rawTokens := 0 // Token fields are ints; zero represents unavailable metrics.
-	tokenMetricsAvailable := true
-	if estimated, err := estimateFileTokens(runResult.RawLogPath); err != nil {
-		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", err)
-		tokenMetricsAvailable = false
+	var rawTokens int
+	var tokenErr, renderErr error
+	if opts.Mode == "raw" {
+		rawTokens, tokenErr, renderErr = renderRawAndCountTokens(stdout, runResult.RawLogPath)
 	} else {
-		rawTokens = estimated
+		rawTokens, tokenErr = estimateFileTokens(runResult.RawLogPath)
+	}
+	tokenMetricsAvailable := tokenErr == nil
+	if tokenErr != nil {
+		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", tokenErr)
+		rawTokens = 0
 	}
 
 	switch opts.Mode {
 	case "raw":
-		if err := output.RenderRaw(stdout, runResult.RawLogPath); err != nil {
-			fmt.Fprintf(stderr, "build-brief: render raw output: %v\n", err)
+		if renderErr != nil {
+			fmt.Fprintf(stderr, "build-brief: render raw output: %v\n", renderErr)
 			return wrapperFailureExitCode(runResult.ExitCode)
 		}
 		if !opts.CI {
@@ -235,6 +240,16 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	return runResult.ExitCode
+}
+
+// The capture is complete. Use separate readers so token counting can run while
+// stdout drains. Join before writing a warning because stdout and stderr can alias.
+func renderRawAndCountTokens(stdout io.Writer, path string) (tokens int, tokenErr, renderErr error) {
+	var count sync.WaitGroup
+	count.Go(func() { tokens, tokenErr = estimateFileTokens(path) })
+	renderErr = output.RenderRaw(stdout, path)
+	count.Wait()
+	return
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer) int {

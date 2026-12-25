@@ -937,6 +937,31 @@ func TestAppGradleHelper(t *testing.T) {
 	os.Exit(exitCode)
 }
 
+func TestRunRawModeReportsUnavailableMetricsWithSharedWriter(t *testing.T) {
+	failRawTokenEstimation(t)
+	const log = "raw output 🌍\n"
+	stubAppRunResult(t, runner.Result{ExitCode: 9, RawLogPath: writeAppRawLog(t, log)})
+	var record tracking.Record
+	original := recordRun
+	recordRun = func(r tracking.Record) error {
+		record = r
+		return nil
+	}
+	t.Cleanup(func() { recordRun = original })
+
+	var output bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--mode", "raw", "--project-dir", t.TempDir(), "--gradle", os.Args[0], "test",
+	}, strings.NewReader(""), &output, &output)
+	if code != 9 || !strings.Contains(output.String(), log) || !strings.Contains(output.String(), "warning: estimate raw tokens:") {
+		t.Fatalf("raw output or warning lost: exit %d, output %q", code, output.String())
+	}
+	if record.Mode != "raw" || record.Success {
+		t.Fatalf("expected a failed raw run, got %+v", record)
+	}
+	assertZeroTokenMetrics(t, record)
+}
+
 func TestRunRawModeStreamsOutput(t *testing.T) {
 	projectDir := t.TempDir()
 	scriptPath := appGradleCommand(t, "raw-line-1\nraw-line-2\n", "", 0)
