@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,5 +92,14 @@ func TestFrameworkReportsUnreadableContents(t *testing.T) {
 	after := FindGeneratedWithMetadata(project, started, before, hints)
 	if !after.Metadata.SnapshotTruncated || len(after.Artifacts) != 0 {
 		t.Errorf("a partial snapshot must not report an unchanged framework as new: %+v", after)
+	}
+}
+
+func TestEscapedArtifactScanErrors(t *testing.T) {
+	collector := newArtifactCollector("project")
+	collector.addError(filepath.Join("project", "hidden\nentry"), errors.New("no access\x1b[0m"))
+	msg := collector.metadata.Errors[0]
+	if strings.ContainsAny(msg, "\n\x1b") || int64(len(msg)) != collector.metadata.ErrorBytes {
+		t.Fatalf("unexpected scan error: %q", msg)
 	}
 }
