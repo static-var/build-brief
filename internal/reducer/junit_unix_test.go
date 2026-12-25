@@ -127,20 +127,25 @@ func TestJUnitRetainsOriginalAndCleanCheckoutPaths(t *testing.T) {
 	t.Run("interior dot", func(t *testing.T) {
 		checkout := t.TempDir() + "/./project"
 		writeGeneratedFile(t, filepath.Join(checkout, "gradlew"), "#!/bin/sh\n")
-		writeGeneratedFile(t, filepath.Join(checkout, "reports/result.xml"), `<testsuite><testcase name="linked"/></testsuite>`)
 		results := filepath.Join(checkout, "app/build/test-results/test")
 		if err := os.MkdirAll(results, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(checkout+"/reports/result.xml", filepath.Join(results, "TEST-Linked.xml")); err != nil {
-			t.Skip(err)
+		for name, sep := range map[string]string{"Single": "/", "Repeated": "///"} {
+			report := "reports/" + name + ".xml"
+			writeGeneratedFile(t, filepath.Join(checkout, report), `<testsuite><testcase name="`+name+`"/></testsuite>`)
+			if err := os.Symlink(checkout+sep+report, filepath.Join(results, "TEST-"+name+".xml")); err != nil {
+				t.Skip(err)
+			}
 		}
-		cmd, err := gradle.Resolve(checkout, "", "./gradlew")
-		if err != nil {
-			t.Fatal(err)
+		for _, dir := range []string{checkout, checkout + "//"} {
+			cmd, err := gradle.Resolve(dir, "", "./gradlew")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Args = []string{":app:test"}
+			checkJUnitCheckoutReports(t, cmd, 2, 0)
 		}
-		cmd.Args = []string{":app:test"}
-		checkJUnitCheckoutReports(t, cmd, 1, 0)
 	})
 	for _, name := range []string{"project", "alias"} {
 		t.Run(name, func(t *testing.T) {

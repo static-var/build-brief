@@ -139,8 +139,8 @@ func (c *checkoutRoot) checkName() error {
 	return nil
 }
 
-// Absolute targets must name this checkout. Keep the rest verbatim so the
-// filesystem resolves components in order, including links followed by "..".
+// Ignore extra separators at the checkout boundary. Leave links and ".."
+// in order so the filesystem resolves them under the pinned checkout.
 func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, error) {
 	target = filepath.FromSlash(target)
 	if !filepath.IsAbs(target) {
@@ -155,19 +155,21 @@ func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	sep := string(filepath.Separator)
+	trimEnd := func(dir string) string { return strings.TrimRight(dir, sep) }
 	match := func(dir string) (string, bool) {
-		prefix := strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator)
+		prefix := trimEnd(dir) + sep
 		if len(target) < len(prefix) || !samePathPrefix(target[:len(prefix)], prefix) {
 			return "", false
 		}
 		current, err := junitCheckoutInfo(target[:len(prefix)])
-		return target[len(prefix):], err == nil && os.SameFile(pinned, current)
+		return strings.TrimLeft(target[len(prefix):], sep), err == nil && os.SameFile(pinned, current)
 	}
 	// A nested checkout alias must be removed in full before opening the
 	// suffix under the pinned root.
 	names := append([]string{project.Dir}, project.Aliases...)
 	names = append(names, c.aliases...)
-	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	slices.SortFunc(names, func(a, b string) int { return len(trimEnd(b)) - len(trimEnd(a)) })
 	for _, dir := range names {
 		if dir == "" {
 			continue
