@@ -371,6 +371,24 @@ func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
 	if got := len(bigBefore.ArtifactEntries[bigKit].bundle.members); got != maxBundleEvidenceMembers+maxBundleEvidenceDirs {
 		t.Errorf("unexpected number of tracked files and directories: %d", got)
 	}
+	if err := os.Chmod(bigHidden, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, bigBefore, nil); containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
+		t.Fatal("permission recovery was reported as a change to a large bundle")
+	}
+	overflow := filepath.Join(project, bigKit, fmt.Sprintf("v-%03d.dat", maxBundleEvidenceMembers))
+	writeFile(t, overflow, "changed")
+	if got := FindGeneratedWithMetadata(project, started, bigBefore, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
+		t.Fatal("missed a rewrite beyond the member limit after permission recovery")
+	}
+	if err := os.Chmod(bigHidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, bigBefore, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
+		t.Fatal("missed a rewrite beyond the member limit with a partial scan")
+	}
+	bigBefore = Capture(project)
 	// Directories sort first, but must not take the last tracked file's slot.
 	tracked := filepath.Join(project, bigKit, fmt.Sprintf("v-%03d.dat", maxBundleEvidenceMembers-1))
 	writeFile(t, tracked, "changed")
