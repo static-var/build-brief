@@ -1,17 +1,25 @@
 package install
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"build-brief/internal/hook"
 )
 
 func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
-	root := tool.PreferredTarget
-	if !filepath.IsAbs(root) {
-		return errors.New("expected an absolute plugin directory")
+	home, err := userHomeDir()
+	if err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(home, tool.PreferredTarget)
+	if err != nil || !filepath.IsAbs(tool.PreferredTarget) || !filepath.IsLocal(relative) || relative == "." {
+		return errors.New("expected a plugin directory under the user home")
 	}
 	binary, err := hookExecutable()
 	if err != nil {
@@ -22,12 +30,26 @@ func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
 		return err
 	}
 
-	rulesDir := filepath.Join(root, "rules")
-	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+	root, err := os.OpenRoot(home)
+	if err != nil {
 		return err
 	}
+	for _, name := range strings.Split(relative, string(filepath.Separator)) {
+		child, err := openPluginDir(root, name)
+		root.Close()
+		if err != nil {
+			return err
+		}
+		root = child
+	}
+	defer root.Close()
+	rulesDir, err := openPluginDir(root, "rules")
+	if err != nil {
+		return err
+	}
+	defer rulesDir.Close()
 	rules := "---\ntrigger: always_on\n---\n\n" + globalInstructions(tool.Tool, rtkInstalled) + "\n"
-	if err := os.WriteFile(filepath.Join(rulesDir, "build-brief.md"), []byte(rules), 0o644); err != nil {
+	if err := replacePluginFile(rulesDir, "build-brief.md", []byte(rules)); err != nil {
 		return err
 	}
 
@@ -43,10 +65,10 @@ func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
 			},
 		},
 	}
-	if err := writeJSONFile(filepath.Join(root, "hooks.json"), hooks); err != nil {
+	if err := writePluginJSON(root, "hooks.json", hooks); err != nil {
 		return err
 	}
-	return writeJSONFile(filepath.Join(root, "plugin.json"), map[string]string{
+	return writePluginJSON(root, "plugin.json", map[string]string{
 		"$schema":     "https://antigravity.google/schemas/v1/plugin.json",
 		"name":        "build-brief",
 		"displayName": "build-brief",
@@ -56,4 +78,58 @@ func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
 		"homepage":    "https://bb.staticvar.dev",
 		"license":     "MIT",
 	})
+}
+
+func openPluginDir(parent *os.Root, name string) (*os.Root, error) {
+	if err := parent.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().Type() != os.ModeDir {
+		return nil, fmt.Errorf("expected a directory without links at %s", filepath.Join(parent.Name(), name))
+	}
+	dir, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	// Root permits relative symlinks. Check that we opened the directory inspected above.
+	actual, err := dir.Stat(".")
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	if !os.SameFile(info, actual) {
+		dir.Close()
+		return nil, fmt.Errorf("plugin directory changed during installation: %s", filepath.Join(parent.Name(), name))
+	}
+	return dir, nil
+}
+
+func writePluginJSON(dir *os.Root, name string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return replacePluginFile(dir, name, append(data, '\n'))
+}
+
+// Replace the directory entry without opening or truncating an existing link target.
+func replacePluginFile(dir *os.Root, name string, data []byte) error {
+	tmp := ".build-brief-" + rand.Text()
+	f, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer dir.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return dir.Rename(tmp, name)
 }

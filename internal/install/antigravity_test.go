@@ -137,3 +137,67 @@ func TestAntigravityRejectsMissingTarget(t *testing.T) {
 		t.Fatal("accepted an empty plugin directory")
 	}
 }
+
+func TestAntigravityRejectsLinkedDirectories(t *testing.T) {
+	for _, path := range []string{".gemini/config", ".gemini/config/plugins/build-brief", ".gemini/config/plugins/build-brief/rules"} {
+		t.Run(path, func(t *testing.T) {
+			home := t.TempDir()
+			setFakeHome(t, home)
+			link := filepath.Join(home, path)
+			other := filepath.Join(filepath.Dir(link), "other")
+			if err := os.MkdirAll(other, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("other", link); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("cannot create symlink: %v", err)
+				}
+				t.Fatal(err)
+			}
+			root := filepath.Join(home, ".gemini", "config", "plugins", "build-brief")
+			if err := installAntigravityPlugin(DetectedTool{PreferredTarget: root}, false); err == nil {
+				t.Error("accepted a symlinked directory")
+			}
+			if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+				t.Fatalf("linked directory changed: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestAntigravityReplacesLinkedFiles(t *testing.T) {
+	for name, link := range map[string]func(string, string) error{"symlink": os.Symlink, "hardlink": os.Link} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			setFakeHome(t, home)
+			root := filepath.Join(home, ".gemini", "config", "plugins", "build-brief")
+			if err := os.MkdirAll(filepath.Join(root, "rules"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			outside := filepath.Join(home, "unrelated")
+			if err := os.WriteFile(outside, []byte("preserve"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			files := []string{"hooks.json", "plugin.json", "rules/build-brief.md"}
+			for _, file := range files {
+				if err := link(outside, filepath.Join(root, file)); err != nil {
+					if runtime.GOOS == "windows" && name == "symlink" {
+						t.Skipf("cannot create symlink: %v", err)
+					}
+					t.Fatal(err)
+				}
+			}
+			if err := installAntigravityPlugin(DetectedTool{PreferredTarget: root}, false); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(outside); err != nil || string(data) != "preserve" {
+				t.Fatalf("linked file changed: %q, %v", data, err)
+			}
+			for _, file := range files {
+				if data, err := os.ReadFile(filepath.Join(root, file)); err != nil || !bytes.Contains(data, []byte("build-brief")) {
+					t.Fatalf("%s was not replaced: %q, %v", file, data, err)
+				}
+			}
+		})
+	}
+}
