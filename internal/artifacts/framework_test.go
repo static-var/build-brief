@@ -457,3 +457,38 @@ func TestNestedHintInSkippedBuildTree(t *testing.T) {
 		t.Fatalf("expected the explicitly hinted kit in a skipped build tree: %+v", result)
 	}
 }
+
+func TestOuterFrameworkCaseAliasesShareCoverage(t *testing.T) {
+	project := t.TempDir()
+	const outer = "APP/build/XCFrameworks/Wrapper.framework"
+	const kit = outer + "/Kit.xcframework"
+	const alias = "app/build/XCFrameworks/Wrapper.framework/Kit.xcframework"
+	writeFile(t, filepath.Join(project, kit, "Info.plist"), "kit")
+	if _, err := os.Stat(filepath.Join(project, alias)); err != nil {
+		t.Skip("requires case-insensitive lookup")
+	}
+	hints := []string{kit, alias}
+	snap := Capture(project)
+	available := FindAvailableWithMetadata(project, hints)
+	if available.Metadata.Discovered != 1 || !containsArtifact(available.Artifacts, "FRAMEWORK", outer) {
+		t.Errorf("one wrapper expected, got %+v", available)
+	}
+	fresh := FindGeneratedWithMetadata(project, time.Time{}, snap, hints)
+	if fresh.Metadata.Discovered != 0 {
+		t.Errorf("unchanged alias was reported as new: %+v", fresh)
+	}
+}
+
+func TestOuterFrameworkViaModuleSymlink(t *testing.T) {
+	project := t.TempDir()
+	const outer = "alias/build/XCFrameworks/Wrapper.framework"
+	const kit = outer + "/Kit.xcframework"
+	writeFile(t, filepath.Join(project, "app/build/XCFrameworks/Wrapper.framework/Kit.xcframework/Info.plist"), "kit")
+	if err := os.Symlink("app", filepath.Join(project, "alias")); err != nil {
+		t.Skip(err)
+	}
+	result := FindAvailableScopedWithMetadata(project, []string{kit}, []string{"alias"})
+	if result.Metadata.Discovered != 1 || !containsArtifact(result.Artifacts, "FRAMEWORK", outer) {
+		t.Fatalf("expected alias of the visited wrapper: %+v", result)
+	}
+}
