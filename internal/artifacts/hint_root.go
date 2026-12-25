@@ -30,6 +30,35 @@ type hintEntry struct {
 
 func (e hintEntry) Name() string { return e.name }
 
+type rootedArtifactEntry struct {
+	hintEntry
+	hint *directHint
+}
+
+// The ordinary walk supplies candidate names only. Obtain the metadata and
+// bundle contents from the same project handle used for direct hints.
+func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rootedArtifactEntry, error) {
+	if c.hintRoot == nil || entry.Type()&fs.ModeSymlink != 0 {
+		return nil, nil
+	}
+	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
+		return nil, nil
+	}
+	full, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	h := c.openHint(full)
+	if h == nil {
+		return nil, errors.New("could not verify artifact in the selected project")
+	}
+	if h.info.IsDir() != entry.IsDir() {
+		h.close()
+		return nil, errors.New("artifact type changed during discovery")
+	}
+	return &rootedArtifactEntry{hintEntry{fs.FileInfoToDirEntry(h.info), entry.Name()}, h}, nil
+}
+
 func (c *artifactCollector) pinHints() {
 	project, err := filepath.Abs(c.projectDir)
 	if err == nil {
@@ -55,7 +84,8 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 		if pinErr != nil || err != nil || !os.SameFile(pinned, current) {
 			c.rootChanged = true
 			c.artifacts = nil
-			c.metadata = ScanMetadata{Truncated: true}
+			c.metadata.Discovered = 0
+			c.metadata.Truncated = true
 			c.addError(c.projectDir, errors.New("project directory changed during artifact discovery"))
 		}
 	}
