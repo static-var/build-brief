@@ -78,3 +78,44 @@ func TestAssemblyFallbackUsesLinkedBuildWithoutTrustingOtherHints(t *testing.T) 
 		}
 	}
 }
+
+func TestAssemblyScanUsesOriginalCheckoutDuringReplacement(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	build := filepath.Join(project, "app", "build")
+	writeFile(t, filepath.Join(build, "libs", "app.jar"), "original")
+	writeFile(t, filepath.Join(build, "libs", "extra.jar"), "extra")
+	writeFile(t, filepath.Join(project, "other", "build", "libs", "other.jar"), "other")
+	writeFile(t, filepath.Join(build, "classes", "Main.class"), "java")
+	writeFile(t, filepath.Join(build, "tmp", "kotlin-classes", "MainKt.class"), "kotlin")
+	writeFile(t, filepath.Join(build, "generated", "Source.kt"), "generated")
+
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if c.hintRoot == nil {
+		t.Fatal("could not pin checkout")
+	}
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(build, "libs", "app.jar"), "replacement")
+	writeFile(t, filepath.Join(build, "classes", "New.class"), "new")
+	writeFile(t, filepath.Join(build, "generated", "A.kt"), "new")
+	writeFile(t, filepath.Join(build, "generated", "B.kt"), "new")
+	var classes, generated int
+	scanBuildDir(build, project, time.Time{}, Snapshot{}, c, nil, &classes, &generated)
+	all := c.fallbackCollector(nil)
+	all.collectFallback(nil)
+	if err := os.Rename(project, project+"-new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(project+"-old", project); err != nil {
+		t.Fatal(err)
+	}
+	if classes != 2 || generated != 1 {
+		t.Errorf("counts from a different checkout: classes %d, generated %d", classes, generated)
+	}
+	if meta := all.finishScan(); meta.Discovered != 3 || meta.ErrorCount != 0 || len(all.artifacts) != 3 {
+		t.Errorf("incomplete unscoped search: %+v, %+v", meta, all.artifacts)
+	}
+}

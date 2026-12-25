@@ -544,21 +544,21 @@ func (c *artifactCollector) fallbackCollector(prefixes []string) *artifactCollec
 
 func (c *artifactCollector) withAvailable(result GeneratedResult, hints, projectPrefixes []string) GeneratedResult {
 	scoped := c.available
-	var available AvailableResult
-	if scoped != nil && result.Metadata.ErrorCount == 0 {
-		metadata := scoped.finishScan()
-		available = AvailableResult{Artifacts: scoped.artifacts, Metadata: metadata}
-	} else {
+	if scoped == nil || result.Metadata.ErrorCount != 0 {
 		scoped = c.fallbackCollector(projectPrefixes)
-		available = findAvailable(c.projectDir, hints, scoped)
+		scoped.collectFallback(hints)
 	}
+	metadata := scoped.finishScan()
+	available := AvailableResult{Artifacts: scoped.artifacts, Metadata: metadata}
 	if scoped.rootChanged {
 		return rejectedFallback(result.Metadata, available.Metadata)
 	}
 	// Gradle can remap a project path. An unscoped match is safe only if unique and complete.
 	if len(projectPrefixes) > 0 && len(available.Artifacts) == 0 {
 		all := c.fallbackCollector(nil)
-		unscoped := findAvailable(c.projectDir, hints, all)
+		all.collectFallback(hints)
+		metadata := all.finishScan()
+		unscoped := AvailableResult{Artifacts: all.artifacts, Metadata: metadata}
 		if all.rootChanged {
 			return rejectedFallback(result.Metadata, available.Metadata, unscoped.Metadata)
 		}
@@ -1053,13 +1053,17 @@ func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Sna
 	for _, root := range artifactRoots {
 		scanArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, threshold, snapshot, collector, hints)
 	}
-	*classCount += countChangedFiles(filepath.Join(buildDir, "classes"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
+	collector.countBuildOutputs(buildDir, threshold, snapshot, classCount, codegenCount)
+}
+
+func (c *artifactCollector) countBuildOutputs(buildDir string, threshold time.Time, snapshot Snapshot, classCount, codegenCount *int) {
+	*classCount += c.countChangedFiles(filepath.Join(buildDir, "classes"), threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
 		return strings.HasSuffix(strings.ToLower(path), ".class")
 	})
-	*classCount += countChangedFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
+	*classCount += c.countChangedFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
 		return strings.HasSuffix(strings.ToLower(path), ".class")
 	})
-	*codegenCount += countChangedFiles(filepath.Join(buildDir, "generated"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, func(path string) bool {
+	*codegenCount += c.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, func(path string) bool {
 		return true
 	})
 }
@@ -1069,7 +1073,7 @@ func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactColle
 		defer closeLink()
 	}
 	for _, root := range artifactRoots {
-		scanAvailableArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, collector, hints)
+		walkArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), collector, hints, collector.visitAvailable)
 	}
 }
 
@@ -1113,9 +1117,13 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 		return
 	}
 
+	walkArtifactEntries(rootDir, collector, hints, filepath.WalkDir, visit)
+}
+
+func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, walk func(string, fs.WalkDirFunc) error, visit func(string, fs.DirEntry) error) {
 	collector.setCoverage(rootDir, hints, true)
 	var partialDirs []string
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
 			partialDirs = partialDirs[:len(partialDirs)-1]
 		}
@@ -1232,14 +1240,21 @@ func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRet
 	})
 }
 
-func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry, match func(path string) bool) int {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
+func (c *artifactCollector) countChangedFiles(rootDir string, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry, match func(path string) bool) int {
+	walk := filepath.WalkDir
+	if c.hintRoot != nil {
+		dir, err := c.openOutputDirectory(rootDir)
+		if err != nil || dir == nil {
+			return 0
+		}
+		defer dir.close()
+		walk = dir.walkDir
+	} else if info, err := os.Stat(rootDir); err != nil || !info.IsDir() {
 		return 0
 	}
 
 	count := 0
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
 		}
@@ -1250,7 +1265,7 @@ func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnaps
 			return nil
 		}
 
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
+		relativePath, state, ok := buildTrackedFile(path, entry, c.projectDir)
 		if !ok || !shouldReportState(relativePath, state, threshold, useSnapshot, snapshotTruncated, beforeEntries) {
 			return nil
 		}
@@ -1466,27 +1481,18 @@ func modifiedSince(modTimeUnixNano int64, threshold time.Time) bool {
 	return !time.Unix(0, modTimeUnixNano).Before(threshold)
 }
 
-func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCollector, hints []string) {
-	walkArtifactRoot(rootDir, collector, hints, func(path string, entry fs.DirEntry) error {
-		if entry.IsDir() {
-			artifact, _, ok := buildArtifact(path, entry, projectDir, collector.addError)
-			if ok {
-				collector.add(artifact)
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-
-		artifact, _, ok := buildArtifact(path, entry, projectDir, collector.addError)
-		if !ok {
-			return nil
-		}
-		collector.add(artifact)
+func (c *artifactCollector) visitAvailable(path string, entry fs.DirEntry) error {
+	if entry.Type()&fs.ModeSymlink != 0 {
 		return nil
-	})
+	}
+	artifact, _, ok := buildArtifact(path, entry, c.projectDir, c.addError)
+	if ok {
+		c.add(artifact)
+		if entry.IsDir() {
+			return filepath.SkipDir
+		}
+	}
+	return nil
 }
 
 func sortArtifacts(artifacts []Artifact) {
