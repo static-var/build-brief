@@ -1373,7 +1373,7 @@ func trimDirectoryArtifactSuffix(raw string) string {
 		}
 		dot = -1
 	}
-	if end < len(hint) && leavesBundle(raw[end:]) {
+	if leavesBundle(raw[end:]) {
 		return ""
 	}
 	return hint[:end]

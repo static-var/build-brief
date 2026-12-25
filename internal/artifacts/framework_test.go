@@ -34,6 +34,11 @@ func TestStandardRootTreatsFrameworkAsOneArtifact(t *testing.T) {
 func TestFrameworkHintParentSteps(t *testing.T) {
 	const wrapper = "custom-output/Wrapper.framework"
 	const kit = wrapper + "/Kit.xcframework"
+	for _, suffix := range []string{"/..", "/..;", `\..`} {
+		if got := NormalizeHint(wrapper + suffix); got != "" {
+			t.Errorf("expected no bundle for %q, got %q", wrapper+suffix, got)
+		}
+	}
 	for _, tc := range []struct{ suffix, want string }{
 		{"/../Info.plist", wrapper},
 		{`\..\Info.plist`, wrapper},
