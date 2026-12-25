@@ -61,7 +61,7 @@ func (c *artifactCollector) scanFallbackRoot(path string, hints []string) {
 	walkArtifactEntries(path, c, hints, dir.walkDir, c.visitAvailable)
 }
 
-// Open class, codegen and package directories relative to the selected
+// Open class and codegen directories relative to the selected
 // checkout or its explicitly linked Gradle build directory.
 func (c *artifactCollector) outputPath(path string) (*os.Root, string, error) {
 	base, root := c.projectDir, c.hintRoot
@@ -83,7 +83,7 @@ func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.F
 }
 
 func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error) {
-	root, rel, err := c.outputPath(path)
+	root, rel, err := c.artifactLocation(path)
 	if err != nil {
 		return nil, err
 	}

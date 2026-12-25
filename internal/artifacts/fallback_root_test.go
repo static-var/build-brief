@@ -151,3 +151,22 @@ func TestLinkedBuildCountsDuringCheckoutReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestRemappedAssemblyUsesProjectOutputAlias(t *testing.T) {
+	project := t.TempDir()
+	target := filepath.Join(project, "actual")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(project, "shared", "apk", "app.apk"), "apk")
+	if err := os.Symlink("actual", filepath.Join(project, "build")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("../shared", filepath.Join(target, "outputs")); err != nil {
+		t.Skip(err)
+	}
+	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
+		t.Fatalf("lost linked output during unscoped retry: %+v", got)
+	}
+}
