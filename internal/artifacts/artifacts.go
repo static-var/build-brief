@@ -404,10 +404,18 @@ type artifactRoot struct {
 }
 
 var (
-	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?(?:\.apk|\.aab|\.aar|\.jar|\.war|\.ear|\.zip|\.tgz|\.tar\.gz|\.tar|\.framework|\.xcframework|\.klib|\.kexe)(?:[\\/][^\s"'<>:,;]+)*`)
-	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)(?:[\\/][^"']*)?)["']`)
-	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
-	artifactExtensionPattern    = regexp.MustCompile(`(?i)\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)\b`)
+	// hintExtensions feeds the patterns and their ASCII finders. Order matters:
+	// .tar.gz comes before .tar.
+	hintExtensions = []string{
+		".apk", ".aab", ".aar", ".jar", ".war", ".ear", ".zip", ".tgz", ".tar.gz", ".tar",
+		".framework", ".xcframework", ".klib", ".kexe",
+	}
+	hintExtensionGroup = `(?:` + strings.ReplaceAll(strings.Join(hintExtensions, `|`), `.`, `\.`) + `)`
+
+	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?` + hintExtensionGroup + `(?:[\\/][^\s"'<>:,;]+)*`)
+	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+` + hintExtensionGroup + `(?:[\\/][^"']*)?)["']`)
+	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?` + hintExtensionGroup + `(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
+	artifactExtensionPattern    = regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`)
 )
 
 var artifactRoots = []artifactRoot{
@@ -418,6 +426,23 @@ var artifactRoots = []artifactRoot{
 	{parts: []string{"distributions"}},
 	{parts: []string{"bin"}},
 	{parts: []string{"XCFrameworks"}},
+}
+
+// MayContainHint checks a lowercased log line before scanning the original text.
+func MayContainHint(lower string) bool {
+	for {
+		dot := strings.IndexByte(lower, '.')
+		if dot < 0 {
+			return false
+		}
+		lower = lower[dot:]
+		for _, extension := range hintExtensions {
+			if strings.HasPrefix(lower, extension) {
+				return true
+			}
+		}
+		lower = lower[1:]
+	}
 }
 
 func Capture(projectDir string) Snapshot {

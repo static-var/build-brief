@@ -776,7 +776,7 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		// regexp positions live; the collector owns the bounded retained state
 		// and reports exact observed/omitted counts without sacrificing late
 		// high-priority hints.
-		if mayContainArtifactHint(lower) {
+		if artifacts.MayContainHint(lower) {
 			artifacts.ScanHints(text, 0, 0, artifactHintCollector.add)
 		}
 
@@ -1740,29 +1740,6 @@ func shouldPreserveReportLine(text string) bool {
 		return false
 	default:
 		return true
-	}
-}
-
-// artifactHintExtensions lists the extensions every artifacts.ScanHints
-// pattern requires.
-var artifactHintExtensions = []string{
-	".apk", ".aab", ".aar", ".jar", ".war", ".ear", ".zip", ".tgz", ".tar",
-	".framework", ".xcframework", ".klib", ".kexe",
-}
-
-func mayContainArtifactHint(lower string) bool {
-	for {
-		dot := strings.IndexByte(lower, '.')
-		if dot < 0 {
-			return false
-		}
-		lower = lower[dot:]
-		for _, extension := range artifactHintExtensions {
-			if strings.HasPrefix(lower, extension) {
-				return true
-			}
-		}
-		lower = lower[1:]
 	}
 }
 
