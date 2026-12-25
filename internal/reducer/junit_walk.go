@@ -13,6 +13,7 @@ import (
 
 	"build-brief/internal/artifacts"
 	"build-brief/internal/fsutil"
+	"build-brief/internal/gradle"
 )
 
 type rootedReport struct {
@@ -139,20 +140,49 @@ func (c *checkoutRoot) checkName() error {
 
 // Absolute targets must name this checkout. Keep the rest verbatim so the
 // filesystem resolves components in order, including links followed by "..".
-func linkTarget(projectDir, link, target string) (string, error) {
+func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, error) {
 	target = filepath.FromSlash(target)
-	if filepath.IsAbs(target) {
-		prefix := projectDir
-		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-			prefix += string(filepath.Separator)
-		}
-		if len(target) < len(prefix) || !samePathPrefix(target[:len(prefix)], prefix) {
-			return "", fs.ErrPermission
-		}
-		return target[len(prefix):], nil
+	if !filepath.IsAbs(target) {
+		parent, _ := filepath.Split(link)
+		return parent + target, nil
 	}
-	parent, _ := filepath.Split(link)
-	return parent + target, nil
+	projectDir, err := gradle.ResolveProjectDir(projectDir)
+	if err != nil {
+		return "", err
+	}
+	pinned, err := c.project.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	match := func(dir string) (string, bool) {
+		prefix := strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator)
+		if len(target) < len(prefix) || !samePathPrefix(target[:len(prefix)], prefix) {
+			return "", false
+		}
+		current, err := junitCheckoutInfo(target[:len(prefix)])
+		return target[len(prefix):], err == nil && os.SameFile(pinned, current)
+	}
+	if rel, ok := match(projectDir); ok {
+		return rel, nil
+	}
+	real, err := filepath.EvalSymlinks(c.project.Name())
+	if err != nil {
+		return "", err
+	}
+	real, err = filepath.Abs(real)
+	if err != nil {
+		return "", err
+	}
+	if rel, ok := match(real); ok {
+		return rel, nil
+	}
+	// macOS paths such as /var and /tmp can resolve under /private.
+	if runtime.GOOS == "darwin" && strings.HasPrefix(real, "/private/") {
+		if rel, ok := match(strings.TrimPrefix(real, "/private")); ok {
+			return rel, nil
+		}
+	}
+	return "", fs.ErrPermission
 }
 
 func samePathPrefix(a, b string) bool {
@@ -185,10 +215,6 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 	if err != nil {
 		return rootedReport{}, err
 	}
-	projectDir, err = filepath.Abs(projectDir)
-	if err != nil {
-		return rootedReport{}, err
-	}
 	for hop := 0; hop < 40; hop++ {
 		verifiedParent := hop == 0 || report.root != c.project
 		target, err := report.root.Readlink(report.rel)
@@ -198,7 +224,7 @@ func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedRepor
 		if err != nil {
 			return rootedReport{}, err
 		}
-		rel, err := linkTarget(projectDir, link, target)
+		rel, err := c.linkTarget(projectDir, link, target)
 		if err != nil {
 			return rootedReport{}, err
 		}
