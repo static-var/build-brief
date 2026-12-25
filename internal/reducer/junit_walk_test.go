@@ -44,6 +44,16 @@ func TestSelectJUnitReportFilesNestedBuildProject(t *testing.T) {
 	if !reflect.DeepEqual(sel.files, want) {
 		t.Fatalf("expected nested :build:* reports %v, got %+v", want, sel.files)
 	}
+
+	withoutEvents := analyzeSemanticInvocation([]string{":build:feature:test"})
+	fresh := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, withoutEvents)
+	if !reflect.DeepEqual(fresh.files, want) {
+		t.Errorf("unscoped fresh reports = %v, want %v", fresh.files, want)
+	}
+	cached := selectJUnitReportFiles(project, time.Time{}, true, analyzeSemanticInvocation([]string{"test"}))
+	if !cached.reused || !reflect.DeepEqual(cached.files, want) {
+		t.Errorf("unqualified cached test = %+v, want %v", cached, want)
+	}
 }
 
 func TestSelectJUnitReportFilesCheckoutNamedSkippedDir(t *testing.T) {
@@ -58,6 +68,13 @@ func TestSelectJUnitReportFilesCheckoutNamedSkippedDir(t *testing.T) {
 	sel := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
 	if len(sel.files) != 1 || sel.files[0] != report {
 		t.Fatalf("expected report %q inside checkout named buildSrc, got %+v", report, sel)
+	}
+	nested := filepath.Join(project, "build", "feature", "build", "test-results", "test", "TEST-B.xml")
+	writeGeneratedFile(t, nested, "<testsuite/>")
+	invocation.observeTask("> Task :build:feature:test")
+	sel = selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, invocation)
+	if !reflect.DeepEqual(sel.files, []string{report, nested}) {
+		t.Fatalf("full scan skipped checkout named buildSrc: %+v", sel)
 	}
 }
 

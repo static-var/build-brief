@@ -65,7 +65,7 @@ func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshO
 			selection.add(path)
 			return nil
 		}
-		if entry.IsDir() && artifacts.ShouldSkipDir(entry) {
+		if path != projectDir && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
 			return filepath.SkipDir
 		}
 		return nil
@@ -113,15 +113,6 @@ func walkJUnitTestResultsSequential(path string, entry fs.DirEntry, done <-chan 
 		return true
 	}
 	if entry.Name() == "build" {
-		// Check for nested project under a directory named "build" (e.g.
-		// build/build/test-results) as well as build/test-results itself,
-		// preserving lexical order ("build" < "test-results").
-		nestedBuild := filepath.Join(path, "build")
-		if nbInfo, nbErr := os.Lstat(nestedBuild); nbErr == nil && nbInfo.IsDir() {
-			if !walkJUnitTestResultsSequential(nestedBuild, fs.FileInfoToDirEntry(nbInfo), done, visit) {
-				return false
-			}
-		}
 		testResults := filepath.Join(path, "test-results")
 		trInfo, err := os.Lstat(testResults)
 		if err != nil {
@@ -170,27 +161,21 @@ func walkJUnitTestResultsDirs(projectDir string, visit func(string, error) bool)
 	walkJUnitContainer(projectDir, rootEntry.Name() == "build", true, visit)
 }
 
-func selectorsReferenceBuildProject(selectors []string) bool {
-	for _, sel := range selectors {
-		lastColon := strings.LastIndex(sel, ":")
-		if lastColon <= 0 {
-			continue
+// Only a qualified task can rule out subprojects below a directory named build.
+func canPruneJUnitBuildDirs(selectors []string) bool {
+	for _, selector := range selectors {
+		last := strings.LastIndexByte(selector, ':')
+		if last < 0 {
+			return false
 		}
-		for _, seg := range strings.Split(strings.TrimPrefix(sel[:lastColon], ":"), ":") {
-			if seg == "build" {
-				return true
+		project := strings.ReplaceAll(selector[:last], ":", "/")
+		for segment := range strings.SplitSeq(project, "/") {
+			if segment == "build" {
+				return false
 			}
 		}
 	}
-	return false
-}
-
-func findScopedJUnitReportFilesFullWalk(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
-	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
-	threshold := startedAt.Add(-junitTimeSkew)
-	candidates := 0
-	walkJUnitReportTree(projectDir, projectDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection)
-	return selection
+	return true
 }
 
 func walkJUnitContainer(dirPath string, namedBuild, allowParallel bool, visit func(string, error) bool) bool {

@@ -1270,13 +1270,17 @@ func (selection *junitReportSelection) add(path string) {
 // that could be JUnit reports, so unrelated project entries cannot hide later
 // module reports.
 func findJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool) junitReportSelection {
-	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil, nil)
+	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil, nil, nil)
 }
 
-func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
+func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, selectors []string, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
 	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
 	threshold := startedAt.Add(-junitTimeSkew)
 	candidates := 0
+	if matchesScope == nil || !canPruneJUnitBuildDirs(selectors) {
+		walkJUnitReportTree(projectDir, projectDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection)
+		return selection
+	}
 	walkJUnitTestResultsDirs(projectDir, func(testResultsDir string, err error) bool {
 		if err != nil {
 			if isJUnitScanErrorPath(projectDir, testResultsDir) {
@@ -1313,12 +1317,7 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 			}
 		}
 	}
-	var selection junitReportSelection
-	if invocation.hasTaskEvents && selectorsReferenceBuildProject(invocation.activeTasks.values) {
-		selection = findScopedJUnitReportFilesFullWalk(projectDir, startedAt, true, matchesScope, onStale)
-	} else {
-		selection = findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
-	}
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, invocation.activeTasks.values, matchesScope, onStale)
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1358,12 +1357,7 @@ func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocati
 	if invocation.hasTaskEvents {
 		selectors = invocation.cachedTasks.values
 	}
-	var selection junitReportSelection
-	if selectorsReferenceBuildProject(selectors) {
-		selection = findScopedJUnitReportFilesFullWalk(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
-	} else {
-		selection = findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
-	}
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, selectors, reusedJUnitScope(projectDir, invocation), nil)
 	selection.reused = true
 	if invocation.hasTaskEvents && invocation.cachedTasks.truncated {
 		selection.truncated = true
