@@ -30,26 +30,24 @@ func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
 		return err
 	}
 
-	root, err := os.OpenRoot(home)
+	anchor, err := os.OpenRoot(home)
 	if err != nil {
 		return err
 	}
+	defer anchor.Close()
+	root := pluginDir{home: anchor}
 	for _, name := range strings.Split(relative, string(filepath.Separator)) {
-		child, err := openPluginDir(root, name)
-		root.Close()
+		root, err = root.child(name)
 		if err != nil {
 			return err
 		}
-		root = child
 	}
-	defer root.Close()
-	rulesDir, err := openPluginDir(root, "rules")
+	rulesDir, err := root.child("rules")
 	if err != nil {
 		return err
 	}
-	defer rulesDir.Close()
 	rules := "---\ntrigger: always_on\n---\n\n" + globalInstructions(tool.Tool, rtkInstalled) + "\n"
-	if err := replacePluginFile(rulesDir, "build-brief.md", []byte(rules)); err != nil {
+	if err := rulesDir.replace("build-brief.md", []byte(rules)); err != nil {
 		return err
 	}
 
@@ -65,10 +63,10 @@ func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
 			},
 		},
 	}
-	if err := writePluginJSON(root, "hooks.json", hooks); err != nil {
+	if err := root.writeJSON("hooks.json", hooks); err != nil {
 		return err
 	}
-	return writePluginJSON(root, "plugin.json", map[string]string{
+	return root.writeJSON("plugin.json", map[string]string{
 		"$schema":     "https://antigravity.google/schemas/v1/plugin.json",
 		"name":        "build-brief",
 		"displayName": "build-brief",
@@ -80,50 +78,64 @@ func installAntigravityPlugin(tool DetectedTool, rtkInstalled bool) error {
 	})
 }
 
-func openPluginDir(parent *os.Root, name string) (*os.Root, error) {
-	if err := parent.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
-	}
-	info, err := parent.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode().Type() != os.ModeDir {
-		return nil, fmt.Errorf("expected a directory without links at %s", filepath.Join(parent.Name(), name))
-	}
-	dir, err := parent.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	// Root permits relative symlinks. Check that we opened the directory inspected above.
-	actual, err := dir.Stat(".")
-	if err != nil {
-		dir.Close()
-		return nil, err
-	}
-	if !os.SameFile(info, actual) {
-		dir.Close()
-		return nil, fmt.Errorf("plugin directory changed during installation: %s", filepath.Join(parent.Name(), name))
-	}
-	return dir, nil
+// Keep only the home handle between operations. A child handle follows a moved directory.
+type pluginDir struct {
+	home *os.Root
+	path string
+	info os.FileInfo
 }
 
-func writePluginJSON(dir *os.Root, name string, value any) error {
+func (dir pluginDir) child(name string) (pluginDir, error) {
+	if err := dir.check(); err != nil {
+		return pluginDir{}, err
+	}
+	path := filepath.Join(dir.path, name)
+	if err := dir.home.Mkdir(path, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return pluginDir{}, err
+	}
+	info, err := dir.home.Lstat(path)
+	if err != nil {
+		return pluginDir{}, err
+	}
+	if info.Mode().Type() != os.ModeDir {
+		return pluginDir{}, fmt.Errorf("expected a directory without links at %s", path)
+	}
+	return pluginDir{home: dir.home, path: path, info: info}, nil
+}
+
+func (dir pluginDir) check() error {
+	if dir.path == "" {
+		return nil
+	}
+	current, err := dir.home.Lstat(dir.path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(dir.info, current) {
+		return fmt.Errorf("plugin directory changed during installation: %s", dir.path)
+	}
+	return nil
+}
+
+func (dir pluginDir) writeJSON(name string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	return replacePluginFile(dir, name, append(data, '\n'))
+	return dir.replace(name, append(data, '\n'))
 }
 
 // Replace the directory entry without opening or truncating an existing link target.
-func replacePluginFile(dir *os.Root, name string, data []byte) error {
-	tmp := ".build-brief-" + rand.Text()
-	f, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+func (dir pluginDir) replace(name string, data []byte) error {
+	if err := dir.check(); err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir.path, ".build-brief-"+rand.Text())
+	f, err := dir.home.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	defer dir.Remove(tmp)
+	defer dir.home.Remove(tmp)
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return err
@@ -131,5 +143,25 @@ func replacePluginFile(dir *os.Root, name string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return dir.Rename(tmp, name)
+	return dir.publish(filepath.Base(tmp), name)
+}
+
+func (dir pluginDir) publish(tmp, name string) error {
+	// Resolve the destination once so both names in Rename use the same directory.
+	target, err := dir.home.OpenRoot(dir.path)
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+	info, err := target.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(dir.info, info) {
+		return fmt.Errorf("plugin directory changed during installation: %s", dir.path)
+	}
+	if err := dir.check(); err != nil {
+		return err
+	}
+	return target.Rename(tmp, name)
 }

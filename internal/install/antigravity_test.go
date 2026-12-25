@@ -138,6 +138,51 @@ func TestAntigravityRejectsMissingTarget(t *testing.T) {
 	}
 }
 
+func TestAntigravityRejectsRelocatedPlugin(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	plugins := filepath.Join(home, "plugins")
+	if err := os.MkdirAll(plugins, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	parent, err := (pluginDir{home: root}).child("plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := parent.child("build-brief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(plugins, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(plugins, "build-brief"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{moved, plugins} {
+		if err := os.WriteFile(filepath.Join(path, "build-brief", "staged"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := plugin.replace("hooks.json", []byte("{}")); err == nil {
+		t.Error("accepted a relocated plugin directory")
+	}
+	if err := plugin.publish("staged", "hooks.json"); err == nil {
+		t.Error("published a staged file after the directory moved")
+	}
+	for _, path := range []string{moved, plugins} {
+		if entries, err := os.ReadDir(filepath.Join(path, "build-brief")); err != nil || len(entries) != 1 || entries[0].Name() != "staged" {
+			t.Errorf("unexpected files under %s: %v, %v", path, entries, err)
+		}
+	}
+}
+
 func TestAntigravityRejectsLinkedDirectories(t *testing.T) {
 	for _, path := range []string{".gemini/config", ".gemini/config/plugins/build-brief", ".gemini/config/plugins/build-brief/rules"} {
 		t.Run(path, func(t *testing.T) {
