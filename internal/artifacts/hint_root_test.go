@@ -77,14 +77,40 @@ func TestMixedProjectScanDiscardsBothSetsOfArtifacts(t *testing.T) {
 	if err := os.Rename(project, project+"-old"); err != nil {
 		t.Skip(err)
 	}
+	c.metadata.HintsTruncated = true
+	c.metadata.SnapshotTruncated = true
 	writeFile(t, filepath.Join(project, "build", "libs", "new.jar"), "jar")
 	scanAvailableBuildDir(filepath.Join(project, "build"), project, c, nil)
 	addAvailableHintArtifact(filepath.Join(project, "old.jar"), project, c)
-	if len(c.artifacts) != 2 {
-		t.Fatalf("expected both lookups before validation, got %v", c.artifacts)
+	if len(c.artifacts) != 1 || c.artifacts[0].Path != "old.jar" || c.metadata.ErrorCount != 1 {
+		t.Fatalf("expected only original candidate and a lookup error, got %v %+v", c.artifacts, c.metadata)
 	}
 	meta := c.finishScan()
-	if len(c.artifacts) != 0 || !meta.Truncated || meta.ErrorCount != 1 || meta.Discovered != 0 || meta.Reported != 0 {
+	if len(c.artifacts) != 0 || !meta.Truncated || !meta.HintsTruncated || !meta.SnapshotTruncated || meta.ErrorCount != 2 || len(meta.Errors) != 2 || meta.Discovered != 0 || meta.Reported != 0 {
 		t.Fatalf("mixed scan escaped validation: %+v %+v", c.artifacts, meta)
+	}
+}
+
+func TestWalkDoesNotPublishTemporaryReplacement(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "project")
+	writeFile(t, filepath.Join(project, "original.jar"), "jar")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(project, "build", "libs", "replacement.jar"), "not original")
+	scanAvailableBuildDir(filepath.Join(project, "build"), project, c, nil)
+	if err := os.Rename(project, project+"-other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(project+"-old", project); err != nil {
+		t.Fatal(err)
+	}
+	addAvailableHintArtifact(filepath.Join(project, "original.jar"), project, c)
+	c.finishScan()
+	if len(c.artifacts) != 1 || c.artifacts[0].Path != "original.jar" {
+		t.Fatalf("combined different checkouts: %+v", c.artifacts)
 	}
 }
