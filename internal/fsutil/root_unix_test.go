@@ -45,3 +45,43 @@ func TestConfinedDirectoryKeepsPinnedProject(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryLookupWithoutFDPath(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "build")
+	path := filepath.Join(build, "test-results")
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	h, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := os.Chmod(build, 0111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(build, 0700) })
+	got, err := reopenWithoutFDPath(r, "build/test-results", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.Close()
+	if err := os.Chmod(build, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopenWithoutFDPath(r, "build/test-results", h); got != nil || !os.IsPermission(err) {
+		t.Fatalf("accepted replacement directory: %v, %v", got, err)
+	}
+}
