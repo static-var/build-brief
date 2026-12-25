@@ -69,9 +69,9 @@ func ResolveProject(path string) (Project, error) {
 	if err == nil && named.IsDir() && os.SameFile(actual, named) {
 		return Project{Dir: clean}, nil
 	}
-	// A terminal symlink can name absolute JUnit reports, but the scanner
-	// needs a real directory as its root.
-	var alias string
+	// Absolute report links can use the original spelling. Prefer a
+	// terminal symlink only when its cleaned name still names this checkout.
+	alias := path
 	if err == nil && named.Mode()&os.ModeSymlink != 0 {
 		if target, err := os.Stat(clean); err == nil && os.SameFile(actual, target) {
 			alias = clean

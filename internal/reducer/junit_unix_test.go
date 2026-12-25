@@ -50,6 +50,9 @@ func TestJUnitCheckoutWithSymlinkBeforeParent(t *testing.T) {
 		t.Skip(err)
 	}
 	checkout := link + "/.."
+	if err := os.Symlink(checkout+"/reports/result.xml", filepath.Join(build, "test-results", "test", "TEST-Original.xml")); err != nil {
+		t.Fatal(err)
+	}
 	// The lexically cleaned name points to a different directory. Its
 	// report has the same suffix as the valid report in the checkout.
 	outside := filepath.Join(filepath.Dir(link), "reports", "result.xml")
@@ -71,7 +74,8 @@ func TestJUnitCheckoutWithSymlinkBeforeParent(t *testing.T) {
 			defer roots.close()
 			got := selectJUnitReportFilesWithRoot(checkout, time.Now().Add(-time.Minute), false, inv, roots)
 			prefix := checkout + "/app/build/test-results/test/"
-			if len(got.files) != 2 || got.files[0] != prefix+"TEST-Linked.xml" || got.files[1] != prefix+"TEST-Local.xml" || got.errorCount != 1 {
+			if len(got.files) != 3 || got.errorCount != 1 || got.files[0] != prefix+"TEST-Linked.xml" ||
+				got.files[1] != prefix+"TEST-Local.xml" || got.files[2] != prefix+"TEST-Original.xml" {
 				t.Fatalf("lost checkout report: %+v", got)
 			}
 			data, _, err := readJUnitReport(got.rootedFiles[got.files[0]], new(bytes.Buffer))
