@@ -2,6 +2,7 @@ package reducer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -490,11 +491,46 @@ type junitTestSuite struct {
 }
 
 type junitTestCase struct {
-	Name      string        `xml:"name,attr"`
-	ClassName string        `xml:"classname,attr"`
-	Failure   *junitFailure `xml:"failure"`
-	Error     *junitFailure `xml:"error"`
-	Skipped   *struct{}     `xml:"skipped"`
+	Name, ClassName string
+	Failure, Error  *junitFailure
+	Skipped         bool
+}
+
+// Decode the common passing case without reflecting over every attribute.
+func (tc *junitTestCase) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	for _, attr := range start.Attr {
+		switch attr.Name.Local {
+		case "name":
+			tc.Name = attr.Value
+		case "classname":
+			tc.ClassName = attr.Value
+		}
+	}
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch child := token.(type) {
+		case xml.EndElement:
+			return nil
+		case xml.StartElement:
+			switch child.Name.Local {
+			case "failure":
+				err = d.DecodeElement(&tc.Failure, &child)
+			case "error":
+				err = d.DecodeElement(&tc.Error, &child)
+			default:
+				if child.Name.Local == "skipped" {
+					tc.Skipped = true
+				}
+				err = d.Skip()
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 type junitFailure struct {
@@ -1106,8 +1142,10 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 	passedCount := 0
 	failedCount := 0
+	var buffer bytes.Buffer
+	var suite junitTestSuite
 	for _, path := range selection.files {
-		content, truncated, err := readJUnitReport(selection.rootedFiles[path])
+		content, truncated, err := readJUnitReport(selection.rootedFiles[path], &buffer)
 		if err != nil {
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
@@ -1118,8 +1156,11 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			continue
 		}
 
-		var suite junitTestSuite
+		clear(suite.TestCases)
+		suite.TestCases = suite.TestCases[:0]
 		if err := xml.Unmarshal(content, &suite); err != nil {
+			// An incomplete testcase can leave fields beyond the decoded length.
+			suite = junitTestSuite{}
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
 		}
@@ -1130,7 +1171,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			if failure == nil {
 				failure = testCase.Error
 			}
-			if failure == nil && testCase.Skipped != nil {
+			if failure == nil && testCase.Skipped {
 				metadata.SkippedTests++
 				continue
 			}
@@ -1168,7 +1209,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 }
 
-func readJUnitReport(rooted rootedReport) ([]byte, bool, error) {
+func readJUnitReport(rooted rootedReport, buffer *bytes.Buffer) ([]byte, bool, error) {
 	file, err := rooted.root.OpenFile(rooted.rel, os.O_RDONLY|reportNonblock, 0)
 	if err != nil {
 		return nil, false, err
@@ -1182,14 +1223,18 @@ func readJUnitReport(rooted rootedReport) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("expected a regular JUnit report file")
 	}
 
-	content, err := io.ReadAll(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
+	buffer.Reset()
+	if buffer.Cap() == 0 && info.Size() > 0 {
+		buffer.Grow(int(min(info.Size(), int64(maxJUnitFileBytes)+1)) + bytes.MinRead)
+	}
+	_, err = buffer.ReadFrom(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
 	if err != nil {
 		return nil, false, err
 	}
-	if len(content) > maxJUnitFileBytes {
+	if buffer.Len() > maxJUnitFileBytes {
 		return nil, true, nil
 	}
-	return content, false, nil
+	return buffer.Bytes(), false, nil
 }
 
 func addJUnitScanError(metadata *JUnitScanMetadata, projectDir, path string, err error) {

@@ -1,6 +1,7 @@
 package reducer
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -50,7 +51,7 @@ func TestJUnitReportConfinement(t *testing.T) {
 				if filepath.Base(path) == "TEST-external.xml" {
 					t.Fatal("selected report outside project")
 				}
-				if _, _, err := readJUnitReport(selection.rootedFiles[path]); err != nil {
+				if _, _, err := readJUnitReport(selection.rootedFiles[path], new(bytes.Buffer)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -81,7 +82,7 @@ func TestJUnitReportSwapAfterSelection(t *testing.T) {
 		if err := os.Symlink(outside, report); err != nil {
 			t.Skip(err)
 		}
-		if _, _, err := readJUnitReport(sel.rootedFiles[report]); err == nil {
+		if _, _, err := readJUnitReport(sel.rootedFiles[report], new(bytes.Buffer)); err == nil {
 			t.Errorf("followed swapped report, scoped %v", scoped)
 		}
 	}
