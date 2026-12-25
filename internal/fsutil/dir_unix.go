@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 // An ordinary open can block if a pipe replaces the directory.
@@ -24,12 +22,4 @@ func OpenPinnedDir(root *os.Root, parent *os.File, rel string) (*os.File, error)
 		err = os.ErrNotExist
 	}
 	return dir, err
-}
-
-func openChildDir(parent *os.File, name string) (*os.File, error) {
-	fd, err := openatUnixNoEINTR(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), name), nil
 }
