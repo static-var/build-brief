@@ -145,7 +145,8 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	writeFile(t, filepath.Join(classes, "Other.class"), "other")
 	writeFile(t, filepath.Join(classes, "Another.class"), "another")
 	var changed, generated int
-	scanBuildDir(build, project, time.Time{}, Snapshot{}, c, nil, &changed, &generated)
+	// Keep the generated scan from supplying files to the availability check.
+	scanBuildDir(build, project, time.Time{}, Snapshot{}, c.fallbackCollector(nil), nil, &changed, &generated)
 	if changed != 1 {
 		t.Errorf("counted classes in a different checkout: %d", changed)
 	}
