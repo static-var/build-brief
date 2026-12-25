@@ -150,36 +150,71 @@ func TestAntigravityRejectsRelocatedPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	parent, err := (pluginDir{home: root}).child("plugins")
+	parent, err := (&pluginDir{root: root}).child("plugins")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer parent.root.Close()
 	plugin, err := parent.child("build-brief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plugin.root.Close()
+	staged, err := plugin.root.OpenFile("staged", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	moved := filepath.Join(base, "moved")
 	if err := os.Rename(plugins, moved); err != nil {
+		staged.Close()
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot move an open directory: %v", err)
+		}
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(plugins, "build-brief"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{moved, plugins} {
-		if err := os.WriteFile(filepath.Join(path, "build-brief", "staged"), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	replacement := filepath.Join(plugins, "build-brief", "staged")
+	if err := os.WriteFile(replacement, []byte("unrelated"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := plugin.replace("hooks.json", []byte("{}")); err == nil {
 		t.Error("accepted a relocated plugin directory")
 	}
-	if err := plugin.publish("staged", "hooks.json"); err == nil {
+	if err := plugin.publish(staged, "staged", "hooks.json"); err == nil {
 		t.Error("published a staged file after the directory moved")
 	}
-	for _, path := range []string{moved, plugins} {
-		if entries, err := os.ReadDir(filepath.Join(path, "build-brief")); err != nil || len(entries) != 1 || entries[0].Name() != "staged" {
-			t.Errorf("unexpected files under %s: %v, %v", path, entries, err)
-		}
+	if entries, err := os.ReadDir(filepath.Join(moved, "build-brief")); err != nil || len(entries) != 0 {
+		t.Fatalf("moved directory contains staged files: %v, %v", entries, err)
+	}
+	if data, err := os.ReadFile(replacement); err != nil || string(data) != "unrelated" {
+		t.Fatalf("changed replacement: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(plugins, "build-brief", "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("published into replacement directory: %v", err)
+	}
+}
+
+func TestAntigravityRejectsSharedPluginParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory permissions")
+	}
+	home := t.TempDir()
+	setFakeHome(t, home)
+	config := filepath.Join(home, ".gemini", "config")
+	if err := os.MkdirAll(config, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(config, 0775); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(config, "plugins", "build-brief")
+	if err := installAntigravityPlugin(DetectedTool{PreferredTarget: target}, false); err == nil {
+		t.Fatal("accepted a group-writable ancestor")
+	}
+	if entries, err := os.ReadDir(config); err != nil || len(entries) != 0 {
+		t.Fatalf("wrote to shared ancestor: %v, %v", entries, err)
 	}
 }
 
