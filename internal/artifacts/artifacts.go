@@ -1042,7 +1042,10 @@ func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactColle
 	if closeLink != nil {
 		defer closeLink()
 	}
-	outputs := collector.listOutputs(buildDir)
+	collector.scanAvailableOutputs(buildDir, hints, collector.listOutputs(buildDir))
+}
+
+func (collector *artifactCollector) scanAvailableOutputs(buildDir string, hints []string, outputs outputListing) {
 	for _, root := range artifactRoots {
 		if !outputs.has(root.parts[0]) {
 			continue

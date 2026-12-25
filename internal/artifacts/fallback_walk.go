@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,11 +20,50 @@ func (c *artifactCollector) collectFallback(hints []string) {
 			c.addError(build, err)
 			return
 		}
-		scanAvailableBuildDir(build, c.projectDir, c, hints)
+		if len(c.scope) != 0 {
+			scanAvailableBuildDir(build, c.projectDir, c, hints)
+			return
+		}
+		c.withRetryBuild(build, func() {
+			// A stale listing must not suppress a second possible match.
+			c.scanAvailableOutputs(build, hints, nil)
+		})
 	})
 	for _, hint := range hints {
 		addAvailableHintArtifact(hint, c.projectDir, c)
 	}
+}
+
+// Only a complete, unambiguous retry can identify a remapped module.
+// Linked builds already have their own pinned root.
+func (c *artifactCollector) withRetryBuild(build string, scan func()) {
+	closeLink, ok := c.bindBuildLink(build)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
+		defer closeLink()
+		scan()
+		return
+	}
+	root, rel, err := c.outputPath(build)
+	if err != nil {
+		c.addError(build, err)
+		return
+	}
+	before, err := root.Lstat(rel)
+	if err != nil {
+		c.addError(build, err)
+		return
+	}
+	if before.IsDir() {
+		scan()
+		after, err := root.Lstat(rel)
+		if err == nil && os.SameFile(before, after) {
+			return
+		}
+	}
+	c.addError(build, errors.New("build directory changed during artifact discovery"))
 }
 
 func (c *artifactCollector) walkOutputRoot(path string, hints []string, visit func(string, fs.DirEntry) error) {

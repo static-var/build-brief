@@ -246,3 +246,42 @@ func TestRemappedAssemblyWithNativeModuleName(t *testing.T) {
 		t.Fatalf("lost native module name: %+v", got)
 	}
 }
+
+func TestRemappedRetryRejectsReplacedBuild(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "app", "build")
+	writeFile(t, filepath.Join(build, "libs", "original.jar"), "original")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	c.withRetryBuild(build, func() {
+		if err := os.Rename(build, build+"-old"); err != nil {
+			t.Skip(err)
+		}
+		writeFile(t, filepath.Join(build, "libs", "replacement.jar"), "other")
+		writeFile(t, filepath.Join(build, "outputs", "apk", "second.apk"), "app")
+		c.scanAvailableOutputs(build, nil, nil)
+	})
+	if len(c.artifacts) != 2 || c.metadata.ErrorCount == 0 {
+		t.Fatalf("stale listing could establish uniqueness: %+v, %+v", c.artifacts, c.metadata)
+	}
+}
+
+func TestRemappedRetryFollowsChainedProjectAlias(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "build")
+	writeFile(t, filepath.Join(project, "shared", "apk", "app.apk"), "app")
+	if err := os.Mkdir(build, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("alias", filepath.Join(build, "outputs")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink("../shared", filepath.Join(build, "alias")); err != nil {
+		t.Skip(err)
+	}
+	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
+		t.Fatalf("lost project output through chained alias: %+v", got)
+	}
+}
