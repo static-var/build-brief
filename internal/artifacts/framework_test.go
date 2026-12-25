@@ -135,6 +135,9 @@ func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
 	}
 	blocked := filepath.Join(project, root, "unreadable")
 	writeFile(t, filepath.Join(blocked, "ignored"), "contents")
+	const hiddenWrapper = root + "unreadable/Hidden.framework"
+	const hiddenKit = hiddenWrapper + "/Kit.xcframework"
+	writeFile(t, filepath.Join(project, hiddenKit, "Info.plist"), "hidden kit")
 	before := Capture(project)
 	const recovered = root + "unreadable/recovered.jar"
 	writeFile(t, filepath.Join(project, recovered), "recovered")
@@ -145,9 +148,9 @@ func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
 	if _, err := os.ReadDir(blocked); err == nil {
 		t.Skip("process can still read the directory")
 	}
-	hints := []string{nested, root + "lib-20.jar", recovered}
+	hints := []string{nested, root + "lib-20.jar", recovered, hiddenKit, hiddenWrapper}
 	available := FindAvailableWithMetadata(project, hints)
-	if available.Metadata.ErrorCount != 1 || available.Metadata.Discovered != maxArtifactsReported+3 {
+	if available.Metadata.ErrorCount != 1 || available.Metadata.Discovered != maxArtifactsReported+4 || !containsArtifact(available.Artifacts, "FRAMEWORK", hiddenWrapper) {
 		t.Errorf("expected a single discovery per output and one read error: %+v", available.Metadata)
 	}
 	generated := FindGeneratedWithMetadata(project, time.Time{}, before, hints)
