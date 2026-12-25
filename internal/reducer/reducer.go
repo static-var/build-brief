@@ -701,22 +701,17 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		if text == "" {
 			return nil
 		}
-		diagnosticEvidence.collect(text)
+		lower := strings.ToLower(text)
+		diagnosticEvidence.collect(text, lower)
 		invocation.observeTask(text)
 
-		switch {
-		case taskFailurePattern.MatchString(text):
-			matches := taskFailurePattern.FindStringSubmatch(text)
-			failedTasks.add(matches[1])
-		case taskExecutionPattern.MatchString(text):
-			matches := taskExecutionPattern.FindStringSubmatch(text)
-			failedTasks.add(matches[1])
-		case testFailurePattern.MatchString(text):
-			matches := testFailurePattern.FindStringSubmatch(text)
-			failedTests.add(matches[1] + " > " + matches[2])
+		if task, ok := failedTask(text); ok {
+			failedTasks.add(task)
+		} else if test, ok := failedTest(text); ok {
+			failedTests.add(test)
 		}
 
-		if isWarningLine(text) {
+		if isWarningLine(lower) {
 			summary.WarningCount++
 			warnings.add(text)
 		}
@@ -733,11 +728,11 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 			important.add(text)
 		}
 
-		if isGeneratedOutputLocationLine(text) {
+		if isGeneratedOutputLocationLine(text, lower) {
 			important.add(text)
 		}
 
-		isBuildScanMarker := isBuildScanMarkerLine(text)
+		isBuildScanMarker := isBuildScanMarkerLine(lower)
 		if isBuildScanMarker || captureBuildScanURLRemaining > 0 {
 			foundBuildScanURL := scanBuildScanURLs(text, buildScanURLs)
 			if isBuildScanMarker {
@@ -756,8 +751,8 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		if status, ok := configCacheStatus(text); ok {
 			summary.ConfigCacheStatus = strings.Clone(status)
 		}
-		if m := configCacheReportPattern.FindStringSubmatch(text); m != nil {
-			summary.ConfigCacheReportURL = strings.Clone(m[1])
+		if url, ok := configCacheReportURL(text); ok {
+			summary.ConfigCacheReportURL = strings.Clone(url)
 		}
 		if isConfigCacheProblemSummary(text) {
 			configCacheProblems.add(text)
@@ -781,13 +776,13 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		// regexp positions live; the collector owns the bounded retained state
 		// and reports exact observed/omitted counts without sacrificing late
 		// high-priority hints.
-		artifacts.ScanHints(text, 0, 0, func(raw string) {
-			artifactHintCollector.add(raw)
-		})
+		if mayContainArtifactHint(lower) {
+			artifacts.ScanHints(text, 0, 0, artifactHintCollector.add)
+		}
 
 		if opensContextCapture(text) {
 			captureContextRemaining = contextCaptureLines
-		} else if captureContextRemaining > 0 && shouldCaptureContextLine(text) {
+		} else if captureContextRemaining > 0 && shouldCaptureContextLine(text, lower) {
 			important.add(text)
 			captureContextRemaining--
 		}
@@ -1468,8 +1463,7 @@ func isBuildScanURL(value string) bool {
 	return strings.Contains(lower, "/s/")
 }
 
-func isBuildScanMarkerLine(text string) bool {
-	lower := strings.ToLower(text)
+func isBuildScanMarkerLine(lower string) bool {
 	if strings.Contains(lower, "build scan") {
 		switch {
 		case strings.Contains(lower, "publishing"),
@@ -1487,6 +1481,9 @@ func isBuildScanMarkerLine(text string) bool {
 }
 
 func configCacheStatus(text string) (string, bool) {
+	if !strings.HasPrefix(text, "Configuration cache entry ") {
+		return "", false
+	}
 	m := configCacheStatusPattern.FindStringSubmatch(text)
 	if m == nil {
 		return "", false
@@ -1494,16 +1491,53 @@ func configCacheStatus(text string) (string, bool) {
 	return m[1], true
 }
 
+func configCacheReportURL(text string) (string, bool) {
+	if !strings.HasPrefix(text, "See the complete report at ") {
+		return "", false
+	}
+	m := configCacheReportPattern.FindStringSubmatch(text)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
 func isConfigCacheProblemSummary(text string) bool {
-	return configCacheProblemSummaryPattern.MatchString(text)
+	return strings.Contains(text, " the configuration cache") && configCacheProblemSummaryPattern.MatchString(text)
 }
 
 func isConfigCacheProblemDetail(text string) bool {
 	return strings.HasPrefix(text, "- ")
 }
 
-func isWarningLine(text string) bool {
-	lower := strings.ToLower(text)
+// failedTask and failedTest check literal parts of their patterns first, so
+// ordinary lines never reach the regexp engine.
+func failedTask(text string) (string, bool) {
+	var m []string
+	if strings.HasPrefix(text, "> Task ") && strings.HasSuffix(text, " FAILED") {
+		m = taskFailurePattern.FindStringSubmatch(text)
+	}
+	if m == nil && strings.Contains(text, "Execution failed for task '") {
+		m = taskExecutionPattern.FindStringSubmatch(text)
+	}
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+func failedTest(text string) (string, bool) {
+	if !strings.HasSuffix(text, " FAILED") {
+		return "", false
+	}
+	m := testFailurePattern.FindStringSubmatch(text)
+	if m == nil {
+		return "", false
+	}
+	return m[1] + " > " + m[2], true
+}
+
+func isWarningLine(lower string) bool {
 	switch {
 	case strings.HasPrefix(lower, "warning:"):
 		return true
@@ -1519,6 +1553,12 @@ func isWarningLine(text string) bool {
 }
 
 func isImportantLine(text string) bool {
+	if _, ok := failedTask(text); ok {
+		return true
+	}
+	if _, ok := failedTest(text); ok {
+		return true
+	}
 	switch {
 	case strings.HasPrefix(text, "FAILURE:"):
 		return true
@@ -1531,12 +1571,6 @@ func isImportantLine(text string) bool {
 	case strings.HasPrefix(text, "BUILD SUCCESSFUL"):
 		return true
 	case strings.HasPrefix(text, "BUILD FAILED"):
-		return true
-	case taskFailurePattern.MatchString(text):
-		return true
-	case taskExecutionPattern.MatchString(text):
-		return true
-	case testFailurePattern.MatchString(text):
 		return true
 	case opensCompilerContext(text):
 		return true
@@ -1553,7 +1587,7 @@ func opensContextCapture(text string) bool {
 
 func opensCompilerContext(text string) bool {
 	switch {
-	case sourceErrorPattern.MatchString(text):
+	case strings.Contains(text, ": error: ") && sourceErrorPattern.MatchString(text):
 		return true
 	case strings.HasPrefix(text, "e: ") && (strings.Contains(text, ".kt:") || strings.Contains(text, ".kts:")):
 		return true
@@ -1649,8 +1683,8 @@ func isJUnitReportPath(path, fileName string) bool {
 	return strings.Contains(path, "/build/test-results/")
 }
 
-func shouldCaptureContextLine(text string) bool {
-	if text == "" || isWarningLine(text) {
+func shouldCaptureContextLine(text, lower string) bool {
+	if text == "" || isWarningLine(lower) {
 		return false
 	}
 	return !opensContextCapture(text)
@@ -1709,14 +1743,39 @@ func shouldPreserveReportLine(text string) bool {
 	}
 }
 
-func isGeneratedOutputLocationLine(text string) bool {
-	lower := strings.ToLower(text)
+// artifactHintExtensions lists the extensions every artifacts.ScanHints
+// pattern requires.
+var artifactHintExtensions = []string{
+	".apk", ".aab", ".aar", ".jar", ".war", ".ear", ".zip", ".tgz", ".tar",
+	".framework", ".xcframework", ".klib", ".kexe",
+}
+
+func mayContainArtifactHint(lower string) bool {
+	for {
+		dot := strings.IndexByte(lower, '.')
+		if dot < 0 {
+			return false
+		}
+		lower = lower[dot:]
+		for _, extension := range artifactHintExtensions {
+			if strings.HasPrefix(lower, extension) {
+				return true
+			}
+		}
+		lower = lower[1:]
+	}
+}
+
+func isGeneratedOutputLocationLine(text, lower string) bool {
 	return strings.Contains(lower, " written to: ") &&
 		(strings.Contains(text, "/") || strings.Contains(text, `\`))
 }
 
 func normalizeLine(text string) string {
-	return strings.TrimSpace(ansiPattern.ReplaceAllString(text, ""))
+	if strings.IndexByte(text, '\x1b') >= 0 {
+		text = ansiPattern.ReplaceAllString(text, "")
+	}
+	return strings.TrimSpace(text)
 }
 
 func formatDuration(duration time.Duration) string {

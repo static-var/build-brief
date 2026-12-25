@@ -11,7 +11,7 @@ type diagnosticRule struct {
 	Summary               string
 	Confidence            string
 	Priority              int
-	Needles               []string
+	Needles               []string // lower case; matched against lowered lines
 	NextChecks            []string
 	RequiresTestContext   bool
 	RequiresKotlinContext bool
@@ -23,12 +23,12 @@ func newDiagnosticEvidence() diagnosticEvidence {
 	return make(diagnosticEvidence)
 }
 
-func (e diagnosticEvidence) collect(line string) {
-	if isDependencyCoordinateNotFound(line) {
+func (e diagnosticEvidence) collect(line, lower string) {
+	if isDependencyCoordinateNotFound(line, lower) {
 		e.add("dependency_resolution_failure", line)
 	}
 	for _, rule := range diagnosticRules {
-		if matchesAny(line, rule.Needles) {
+		if matchesAny(lower, rule.Needles) {
 			e.add(rule.ID, line)
 		}
 	}
@@ -70,7 +70,7 @@ var diagnosticRules = []diagnosticRule{
 		Summary:    "Dependency resolution failure",
 		Confidence: "high",
 		Priority:   20,
-		Needles:    []string{"could not resolve all files for configuration", "could not resolve all dependencies", "could not find dependency", "could not GET", "could not HEAD", "no matching variant of"},
+		Needles:    []string{"could not resolve all files for configuration", "could not resolve all dependencies", "could not find dependency", "could not get", "could not head", "no matching variant of"},
 		NextChecks: []string{"Check dependency coordinates and versions", "Check repositories, credentials, and network/proxy access"},
 	},
 	{
@@ -101,7 +101,7 @@ var diagnosticRules = []diagnosticRule{
 		Summary:    "Android Gradle Plugin error",
 		Confidence: "medium",
 		Priority:   40,
-		Needles:    []string{"android gradle plugin", "com.android.tools.build:gradle", "requires a newer compileSdk", "minimum supported gradle version"},
+		Needles:    []string{"android gradle plugin", "com.android.tools.build:gradle", "requires a newer compilesdk", "minimum supported gradle version"},
 		NextChecks: []string{"Check AGP, Gradle, JDK, and compileSdk compatibility", "Inspect plugin versions in build.gradle/settings.gradle"},
 	},
 	{
@@ -121,7 +121,7 @@ var diagnosticRules = []diagnosticRule{
 		Summary:    "Lint failure",
 		Confidence: "medium",
 		Priority:   50,
-		Needles:    []string{"lint found fatal errors", "lint found errors", "abort on error", "lint-results", "lintVital"},
+		Needles:    []string{"lint found fatal errors", "lint found errors", "abort on error", "lint-results", "lintvital"},
 		NextChecks: []string{"Open the lint report", "Fix or intentionally baseline the reported lint issues"},
 	},
 	{
@@ -238,7 +238,7 @@ func matchingEvidence(lines []string, needles []string) []string {
 	for _, line := range lines {
 		lower := strings.ToLower(line)
 		for _, needle := range needles {
-			if strings.Contains(lower, strings.ToLower(needle)) {
+			if strings.Contains(lower, needle) {
 				clean := cleanEvidence(line)
 				if _, ok := seen[clean]; ok {
 					break
@@ -255,8 +255,7 @@ func matchingEvidence(lines []string, needles []string) []string {
 	return evidence
 }
 
-func isDependencyCoordinateNotFound(line string) bool {
-	lower := strings.ToLower(line)
+func isDependencyCoordinateNotFound(line, lower string) bool {
 	if !strings.Contains(lower, "could not find ") || strings.Contains(lower, "could not find method ") {
 		return false
 	}
@@ -264,10 +263,9 @@ func isDependencyCoordinateNotFound(line string) bool {
 	return strings.Count(tail, ":") >= 2
 }
 
-func matchesAny(line string, needles []string) bool {
-	lower := strings.ToLower(line)
+func matchesAny(lower string, needles []string) bool {
 	for _, needle := range needles {
-		if strings.Contains(lower, strings.ToLower(needle)) {
+		if strings.Contains(lower, needle) {
 			return true
 		}
 	}
