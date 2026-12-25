@@ -497,6 +497,7 @@ func TestRecordRunConcurrentAndPermissions(t *testing.T) {
 }
 
 func TestExpandedHistoryRetainsQuotedTestFilter(t *testing.T) {
+	checkExpandedHistory(t, `gradle test --tests "Some-Demo  Test"`, "gradle test --tests Some-Demo Test")
 	for _, command := range []string{`gradle --tests 'Some  Test'`, `gradle --tests "Some'  Test"`} {
 		t.Run(command, func(t *testing.T) {
 			checkExpandedHistory(t, command, "gradle --tests Some Test")
@@ -520,7 +521,15 @@ func TestExpandedHistoryKeepsMalformedUTF8(t *testing.T) {
 }
 
 func TestExpandedHistoryRedactsAmbiguousProperties(t *testing.T) {
-	checkExpandedHistory(t, `gradle --tests "Some'  Test -Ppassword=privateWord extraWord"`, "<redacted legacy command>")
+	for _, command := range []string{
+		`gradle --tests "Some'  Test -Ppassword=privateWord extraWord"`,
+		"v2:gradle -Ppassword=privateWord extraWord",
+		"v2:gradle --system-prop password=privateWord extraWord",
+	} {
+		t.Run(command, func(t *testing.T) {
+			checkExpandedHistory(t, command, "<redacted legacy command>")
+		})
+	}
 }
 
 func checkExpandedHistory(t *testing.T, command, want string) {

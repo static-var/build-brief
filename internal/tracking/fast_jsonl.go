@@ -71,28 +71,6 @@ func minPreMigrationPayloadBytes(rec Record) int {
 	return minJSONStringBytes(rec.ProjectPath) + minCmd + minJSONStringBytes(rec.Mode) + minJSONStringBytes(rec.RawLogPath)
 }
 
-func carriesPropertySyntax(command string) bool {
-	return strings.Contains(command, "-P") || strings.Contains(command, "-D") ||
-		strings.Contains(command, "--project-prop") || strings.Contains(command, "--system-prop")
-}
-
-func stableMigratedCommand(command string) string {
-	// Once quoted arguments have been flattened, newly exposed property
-	// values no longer have reliable boundaries.
-	const maxPasses = 8
-	for pass := 0; pass < maxPasses; pass++ {
-		next := gradle.SanitizeTrackingLine(command)
-		if next == command {
-			return command
-		}
-		if pass > 0 && (carriesPropertySyntax(command) || carriesPropertySyntax(next)) {
-			break
-		}
-		command = next
-	}
-	return gradle.SanitizeTrackingLine("<redacted legacy command>")
-}
-
 // Count escapes required by JSON, excluding the encoder's optional HTML escapes.
 func minJSONStringBytes(s string) int {
 	// A single invalid source byte decodes to the three-byte replacement rune.
@@ -185,7 +163,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		_, err := buffer.Write(encoded.Bytes())
 		return err
 	}
-	sanitize := commandLabels(stableMigratedCommand)
+	sanitize := commandLabels(gradle.SanitizeTrackingLine)
 
 	if inFile != nil {
 		scanner := historyScanner(inFile)
@@ -291,9 +269,7 @@ func loadReportStreaming(path, projectPath string, history bool) (Report, error)
 	if projectPath != "" {
 		cleanProject = filepath.Clean(projectPath)
 	}
-	normalize := commandLabels(func(command string) string {
-		return normalizeHistoricCommand(stableMigratedCommand(command))
-	})
+	normalize := commandLabels(normalizeHistoricCommand)
 
 	var summary Summary
 	commandStats := make(map[string]*CommandAggregate, 16)
