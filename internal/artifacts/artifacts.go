@@ -503,19 +503,20 @@ var (
 	})
 	artifactExtensionPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`) })
 
-	hintExtensionsByFirstLetter = buildHintExtensionIndex(hintExtensions)
+	hintExtensionsByFirstByte = buildHintExtensionIndex(hintExtensions)
 )
 
-func buildHintExtensionIndex(extensions []string) [26][]string {
-	var index [26][]string
+func buildHintExtensionIndex(extensions []string) [256][]string {
+	var index [256][]string
 	for _, ext := range extensions {
 		if len(ext) < 2 {
 			continue
 		}
-		first := ext[1] | 0x20
-		if first >= 'a' && first <= 'z' {
-			index[first-'a'] = append(index[first-'a'], ext)
+		first := ext[1]
+		if first >= 'A' && first <= 'Z' {
+			first += 'a' - 'A'
 		}
+		index[first] = append(index[first], ext)
 	}
 	return index
 }
@@ -859,14 +860,14 @@ func findHintExtension(text string, offset int) (int, int, bool) {
 // hintExtensionEnd returns the end of the extension that starts at text[dot],
 // or -1. With wordEnd set, a word character must not follow the extension.
 func hintExtensionEnd(text string, dot int, wordEnd bool) int {
-	if text[dot] != '.' || dot+3 >= len(text) {
+	if text[dot] != '.' || dot+1 >= len(text) {
 		return -1
 	}
-	first := (text[dot+1] | 0x20) - 'a'
-	if first >= 26 {
-		return -1
+	first := text[dot+1]
+	if first >= 'A' && first <= 'Z' {
+		first += 'a' - 'A'
 	}
-	for _, extension := range hintExtensionsByFirstLetter[first] {
+	for _, extension := range hintExtensionsByFirstByte[first] {
 		end := dot + len(extension)
 		if end > len(text) || !equalFoldASCII(text[dot+1:end], extension[1:]) {
 			continue

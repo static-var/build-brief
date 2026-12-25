@@ -124,9 +124,17 @@ func TestScanHintsFoldsNonASCIILetters(t *testing.T) {
 	t.Parallel()
 
 	var got []string
-	ScanHints("wrote build/app.ap\u212a and \u212a:/b.jar and file://x/c.kt\u017f", 0, 0, func(hint string) { got = append(got, hint) })
+	ScanHints("wrote build/app.ap\u212a and \u212a:/b.jar", 0, 0, func(hint string) { got = append(got, hint) })
 	if want := "build/app.ap\u212a|\u212a:/b.jar"; strings.Join(got, "|") != want {
 		t.Fatalf("got %q, want %q", strings.Join(got, "|"), want)
+	}
+
+	// Test long-s (U+017F) independently without a Kelvin sign so removing the
+	// long-s fallback fails this test.
+	var longS []string
+	ScanHints("wrote build\u017f/app.jar", 0, 0, func(hint string) { longS = append(longS, hint) })
+	if want := "build\u017f/app.jar"; strings.Join(longS, "|") != want {
+		t.Fatalf("long-s fallback got %q, want %q", strings.Join(longS, "|"), want)
 	}
 }
 
