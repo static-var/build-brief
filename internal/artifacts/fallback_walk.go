@@ -115,6 +115,9 @@ func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.F
 
 func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error) {
 	root, rel, err := c.artifactLocation(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
