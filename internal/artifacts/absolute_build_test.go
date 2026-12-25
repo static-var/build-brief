@@ -422,6 +422,12 @@ func TestCheckoutCannotMoveIntoReplacementParent(t *testing.T) {
 	parent := filepath.Join(base, "parent")
 	project := filepath.Join(parent, "checkout")
 	writeFile(t, filepath.Join(project, "original.jar"), "original")
+	if err := os.Symlink("hop", filepath.Join(project, "build")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../shared", filepath.Join(project, "hop")); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(parent, "shared/app.jar"), "original")
 	c := newArtifactCollector(project)
 	c.pinHints()
@@ -439,6 +445,20 @@ func TestCheckoutCannotMoveIntoReplacementParent(t *testing.T) {
 	}
 	if !os.IsPermission(err) {
 		t.Errorf("accepted the replacement parent: %v", err)
+	}
+	for _, target := range []string{"../shared", "hop"} {
+		link, err := c.openBuildLink("build", target)
+		if link != nil {
+			link.close()
+		}
+		if !os.IsPermission(err) {
+			t.Errorf("accepted the replacement parent through %q: %v", target, err)
+		}
+	}
+	writeFile(t, filepath.Join(parent, "shared/libs/app.jar"), "replacement")
+	scanAvailableBuildDir(filepath.Join(project, "build"), project, c, nil)
+	if len(c.artifacts) != 0 || c.metadata.ErrorCount != 1 {
+		t.Errorf("expected one rejected link and no output: %+v, %+v", c.metadata, c.artifacts)
 	}
 }
 

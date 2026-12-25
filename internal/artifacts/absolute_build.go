@@ -128,6 +128,12 @@ func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os
 	if canonical == "" {
 		canonical = c.hintRoot.Name()
 	}
+	if !checkAlias && !filepath.IsAbs(target) {
+		// Resolve relative links from the open checkout. A parent step
+		// above it must use the same verified ancestors as an absolute link.
+		path = canonical
+		parents = append(parents, buildParent{root: c.hintRoot, rel: ".", borrowed: true})
+	}
 	hops := 0
 	for target != "" {
 		if filepath.IsAbs(target) {
