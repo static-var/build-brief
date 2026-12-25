@@ -3,6 +3,7 @@ package artifacts
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,8 @@ func TestRemappedRetryFollowsChainedProjectAlias(t *testing.T) {
 	}
 }
 
+const searchOnlyHandle = searchOnlyLinks || runtime.GOOS == "aix" || runtime.GOOS == "solaris" || runtime.GOOS == "illumos"
+
 func TestRemappedRetryThroughSearchOnlyBuild(t *testing.T) {
 	project := t.TempDir()
 	build := filepath.Join(project, "app", "build")
@@ -332,7 +335,15 @@ func TestRemappedRetryThroughSearchOnlyBuild(t *testing.T) {
 	}
 
 	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
-	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != jar {
+	if !searchOnlyHandle {
+		c := newArtifactCollector(project)
+		c.pinHints()
+		defer c.closeHints()
+		c.collectFallback(nil)
+		if c.metadata.ErrorCount == 0 || len(c.artifacts) != 1 || !containsArtifact(c.artifacts, "JAR", jar) || len(got.Artifacts) != 0 {
+			t.Fatalf("unverified missing siblings: %+v, %+v, %+v", c.artifacts, c.metadata, got)
+		}
+	} else if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != jar {
 		t.Fatalf("lost the only accessible output: %+v", got)
 	}
 
@@ -356,11 +367,39 @@ func TestRemappedRetryThroughSearchOnlyBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+		if !searchOnlyHandle {
+			if c.metadata.ErrorCount == 0 || len(c.artifacts) != 0 {
+				t.Fatalf("accepted a replacement build: %+v, %+v", c.artifacts, c.metadata)
+			}
+			return
+		}
 		if c.metadata.ErrorCount != 0 || len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "JAR", jar) ||
 			!containsArtifact(c.artifacts, "FRAMEWORK", bundle) {
 			t.Fatalf("lost the original build: %+v, %+v", c.artifacts, c.metadata)
 		}
 	})
+}
+
+func TestSearchOnlyBuildWithRegularOutputPrefix(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "app", "build")
+	writeFile(t, filepath.Join(build, "libs/app.jar"), "original")
+	writeFile(t, filepath.Join(build, "outputs"), "file")
+	if err := os.Chmod(build, 0111); err != nil {
+		t.Skip(err)
+	}
+	defer os.Chmod(build, 0700)
+	if _, err := os.ReadDir(build); !os.IsPermission(err) {
+		t.Skip("requires a searchable directory without read access")
+	}
+	got := FindGeneratedOrAvailable(project, time.Now(), Capture(project), nil, []string{"remapped"})
+	if !searchOnlyHandle {
+		if got.Metadata.ErrorCount == 0 || len(got.Artifacts) != 0 {
+			t.Fatalf("accepted an unverified prefix: %+v", got)
+		}
+	} else if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "app/build/libs/app.jar" {
+		t.Fatalf("a regular file hid the only artifact: %+v", got)
+	}
 }
 
 func TestSearchOnlyBuildCannotHideSecondOutput(t *testing.T) {
@@ -395,8 +434,8 @@ func TestSearchOnlyBuildCannotHideSecondOutput(t *testing.T) {
 			c.pinHints()
 			defer c.closeHints()
 			c.collectFallback(nil)
-			if link == "unverified" {
-				if c.metadata.ErrorCount == 0 || len(c.artifacts) != 1 {
+			if link == "unverified" || !searchOnlyLinks {
+				if c.metadata.ErrorCount == 0 || len(c.artifacts) != 1 || !containsArtifact(c.artifacts, "JAR", "app/build/libs/app.jar") {
 					t.Fatalf("unsafe alias did not invalidate uniqueness: %+v, %+v", c.artifacts, c.metadata)
 				}
 			} else if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "APK", "app/build/outputs/apk/app.apk") {

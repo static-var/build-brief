@@ -1,9 +1,11 @@
 package artifacts
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"build-brief/internal/fsutil"
 )
@@ -49,18 +51,7 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 		return nil, err
 	}
 	if root == nil {
-		// Search access may not permit an os.Root for the build. Keep
-		// the opened output handle even when /dev/fd is unavailable.
-		file, err := c.linkedBuild.search.OpenDir(rel)
-		if file == nil {
-			return nil, err
-		}
-		info, err := file.Stat()
-		if err != nil {
-			file.Close()
-			return nil, err
-		}
-		return &directHint{file: file, info: info}, nil
+		return openSearchOutput(c.linkedBuild.search, rel)
 	}
 	rel, info, err := c.statRootedOutput(root, rel)
 	if os.IsNotExist(err) || err == nil && !info.IsDir() {
@@ -72,8 +63,23 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 		// output directory itself must still be a real directory.
 		if c.linkedBuild == nil {
 			_, parent, resolveErr := c.resolveOutputDir(filepath.Dir(rel))
-			if os.IsNotExist(resolveErr) {
+			if os.IsNotExist(resolveErr) || errors.Is(resolveErr, syscall.ENOTDIR) {
 				return nil, nil
+			}
+			if os.IsPermission(resolveErr) && filepath.Base(filepath.Dir(rel)) == "outputs" {
+				// Without a search handle, opening a verified child can
+				// still distinguish an absent directory from an alias.
+				build := filepath.Dir(filepath.Dir(rel))
+				expected, err := root.Lstat(build)
+				if err != nil {
+					return nil, err
+				}
+				search, err := fsutil.OpenSearchDirectory(root, build, expected)
+				if err != nil {
+					return nil, err
+				}
+				defer search.Close()
+				return openSearchOutput(search, filepath.Join("outputs", filepath.Base(rel)))
 			}
 			if resolveErr != nil {
 				return nil, resolveErr
@@ -96,4 +102,19 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 		return nil, err
 	}
 	return &directHint{root: dir, info: info}, nil
+}
+
+func openSearchOutput(search *fsutil.SearchDirectory, rel string) (*directHint, error) {
+	// Search access may not permit an os.Root for the build. Keep
+	// the opened output handle even when /dev/fd is unavailable.
+	file, err := search.OpenDir(rel)
+	if file == nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return &directHint{file: file, info: info}, nil
 }

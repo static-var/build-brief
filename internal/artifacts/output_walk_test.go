@@ -3,9 +3,14 @@ package artifacts
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+// These systems support both search handles and readlinkat.
+const searchOnlyLinks = runtime.GOOS == "linux" || runtime.GOOS == "android" ||
+	runtime.GOOS == "darwin" || runtime.GOOS == "ios" || runtime.GOOS == "freebsd"
 
 func TestKotlinOutputThroughSearchOnlyDirectory(t *testing.T) {
 	project := t.TempDir()
@@ -29,6 +34,12 @@ func TestKotlinOutputThroughSearchOnlyDirectory(t *testing.T) {
 	before := Capture(project)
 	writeFile(t, filepath.Join(classes, "New.class"), "new")
 	got := FindGeneratedWithMetadata(project, time.Now(), before, []string{"unrelated.jar"})
+	if !searchOnlyLinks {
+		if got.ClassCount != 0 {
+			t.Fatalf("counted output through an unverified link: %+v", got)
+		}
+		return
+	}
 	if got.ClassCount != 1 {
 		t.Fatalf("expected only the new Kotlin class, got %+v", got)
 	}

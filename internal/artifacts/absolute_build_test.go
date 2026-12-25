@@ -120,3 +120,91 @@ func TestAbsoluteBuildPreservesParentOfDeepCheckout(t *testing.T) {
 		link.root.Close()
 	}
 }
+
+func TestCheckoutAliasParentUsesPhysicalDirectory(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires Unix parent traversal")
+	}
+	base := t.TempDir()
+	project := filepath.Join(base, "module", "project")
+	real := filepath.Join(base, "MODULE", "PROJECT")
+	writeFile(t, filepath.Join(base, "module/shared/wrong.jar"), "wrong")
+	if err := os.Mkdir(filepath.Dir(real), 0700); os.IsExist(err) {
+		t.Skip("requires case-sensitive directories")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../MODULE/PROJECT", project); err != nil {
+		t.Skip(err)
+	}
+	want := filepath.Join(base, "MODULE/shared")
+	writeFile(t, filepath.Join(want, "app.jar"), "jar")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	got, err := c.openAbsoluteBuild(project + "/../shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	if !matchesRoot(got, want) {
+		t.Fatal("parent step used the alias's parent")
+	}
+}
+
+func TestCaseVariantCheckoutMustBeDirectory(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "checkout")
+	other := filepath.Join(base, "CHECKOUT")
+	writeFile(t, filepath.Join(project, "out/libs/app.jar"), "jar")
+	if _, err := os.Stat(other); err == nil {
+		t.Skip("requires case-sensitive directories")
+	}
+	writeFile(t, filepath.Join(base, "replacement/out/libs/app.jar"), "wrong")
+	if err := os.Symlink("replacement", other); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	dir, err := c.openAbsoluteBuild(filepath.Join(other, "out"))
+	if dir != nil {
+		dir.Close()
+	}
+	if !os.IsPermission(err) {
+		t.Fatalf("unexpected result for alternate checkout link: %v", err)
+	}
+}
+
+func TestReopenedBuildParentRejectsReplacement(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "parent")
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	info, err := root.Stat("parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := buildParent{root: root, rel: "parent", info: info}
+	if err := os.Rename(parent, parent+"-old"); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(base, filepath.Join(parent, "link")); err != nil {
+		t.Skip(err)
+	}
+	if _, link, err := saved.lookup("link"); !os.IsPermission(err) || link != "" {
+		t.Fatalf("used replacement parent: %q, %v", link, err)
+	}
+}
