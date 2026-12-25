@@ -100,8 +100,18 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 	if !filepath.IsAbs(target) {
 		return nil, fs.ErrInvalid
 	}
+	return c.walkBuildPath(target, nil)
+}
+
+// A checkout alias must resolve to its current destination. Start at the
+// verified common ancestor and disable shortcuts to the pinned checkout.
+func (c *artifactCollector) walkBuildPath(target string, from buildParents) (*os.Root, error) {
+	checkAlias := len(from) != 0
 	var parents buildParents
 	defer parents.close()
+	if checkAlias {
+		parents.borrow(from)
+	}
 	sep := string(filepath.Separator)
 	var path string
 	canonical := c.hintAlias
@@ -111,13 +121,25 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 	hops := 0
 	for target != "" {
 		if filepath.IsAbs(target) {
-			parents.close()
 			path = filepath.VolumeName(target) + sep
-			volume, err := os.OpenRoot(path)
-			if err != nil {
-				return nil, err
+			if checkAlias {
+				// A redirect may switch between the alias and physical volumes.
+				switch {
+				case strings.EqualFold(path, from[0].root.Name()):
+					parents.borrow(from[:1])
+				case len(c.hintParents) != 0 && strings.EqualFold(path, c.hintParents[0].root.Name()):
+					parents.borrow(c.hintParents[:1])
+				default:
+					return nil, fs.ErrPermission
+				}
+			} else {
+				parents.close()
+				volume, err := os.OpenRoot(path)
+				if err != nil {
+					return nil, err
+				}
+				parents = append(parents, buildParent{root: volume, rel: "."})
 			}
-			parents = append(parents, buildParent{root: volume, rel: "."})
 			target = strings.TrimPrefix(absoluteBuildPath(target), path)
 		}
 		part, rest, _ := strings.Cut(target, sep)
@@ -127,7 +149,7 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 		case "", ".":
 			continue
 		case "..":
-			if path == canonical && filepath.Dir(path) != path {
+			if !checkAlias && path == canonical && filepath.Dir(path) != path {
 				if err := parents.leaveCheckout(c); err != nil {
 					return nil, fs.ErrPermission
 				}
@@ -141,18 +163,18 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 			continue
 		}
 		next := filepath.Join(path, part)
-		local := next == canonical || next == c.hintRoot.Name()
+		local := !checkAlias && (next == canonical || next == c.hintRoot.Name())
 		var info fs.FileInfo
 		var link string
 		if !local {
 			var err error
 			info, link, err = parent.lookup(part)
-			if variant := c.variantOf(next); variant != "" {
+			if variant := c.variantOf(next); !checkAlias && variant != "" {
 				switch {
 				case err != nil:
 					return nil, fs.ErrPermission
 				case isBuildRedirect(info):
-					if !c.checkoutRedirect(*parent, part, info, link) {
+					if !c.checkoutRedirect(parents, part, info, link) {
 						return nil, fs.ErrPermission
 					}
 					local = true
@@ -244,27 +266,35 @@ func (dirs *buildParents) leaveCheckout(c *artifactCollector) error {
 		return nil
 	}
 	// An alias can have entirely different ancestors.
+	dirs.borrow(saved)
+	return nil
+}
+
+func (dirs *buildParents) borrow(saved buildParents) {
 	dirs.close()
 	*dirs = append(*dirs, saved...)
 	for i := range *dirs {
 		(*dirs)[i].borrowed = true
 	}
-	return nil
 }
 
-func (c *artifactCollector) checkoutRedirect(parent buildParent, name string, info fs.FileInfo, target string) bool {
+func (c *artifactCollector) checkoutRedirect(parents buildParents, name string, info fs.FileInfo, target string) bool {
 	if filepath.IsAbs(target) {
 		target = absoluteBuildPath(target)
 	}
 	if fsutil.SameFile(info, c.hintEntry) || target == c.hintRoot.Name() || target == c.hintAlias && target != "" {
 		return true
 	}
-	dir, err := parent.open()
+	return c.resolvesCheckout(parents, name)
+}
+
+func (c *artifactCollector) resolvesCheckout(parents buildParents, rel string) bool {
+	dir, err := c.walkBuildPath(rel, parents)
 	if err != nil {
 		return false
 	}
 	defer dir.Close()
-	return sameDirectory(dir, name, c.hintRoot)
+	return sameDirectory(dir, ".", c.hintRoot)
 }
 
 func (c *artifactCollector) variantOf(path string) string {
@@ -301,22 +331,8 @@ func (dirs buildParents) verifyVariant(original, other string, c *artifactCollec
 	if err != nil || !filepath.IsLocal(rel) {
 		return false
 	}
-	if !sameDirectory(common, rel, project) {
-		// An alias can point above the common ancestor. Resolve its current
-		// link text under the selected volume, keeping parent steps intact.
-		target, err := common.Readlink(rel)
-		if err != nil {
-			return false
-		}
-		sep := string(filepath.Separator)
-		volume := filepath.VolumeName(owner) + sep
-		if !filepath.IsAbs(target) {
-			target = filepath.Dir(owner) + sep + target
-		}
-		suffix, ok := strings.CutPrefix(absoluteBuildPath(target), volume)
-		if !ok || !sameDirectory(dirs[0].root, suffix, project) {
-			return false
-		}
+	if !sameDirectory(common, rel, project) && !c.resolvesCheckout(dirs[:i+1], rel) {
+		return false
 	}
 	dir, err := common.Open(".")
 	if err != nil {
