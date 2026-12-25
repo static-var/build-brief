@@ -402,6 +402,8 @@ func TestRejectedAliasesDoNotClaimHints(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
 	for _, rel := range []string{alias, actual} {
 		addHintArtifact(filepath.Join(project, rel), project, time.Now(), before, c)
 	}
