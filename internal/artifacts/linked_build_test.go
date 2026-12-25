@@ -496,6 +496,12 @@ func TestLinkedOutputsUnderSearchOnlyDirectory(t *testing.T) {
 		t.Skip("requires a search-only directory")
 	}
 	got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+	if !searchOnlyLinks {
+		if len(got.Artifacts) != 0 || got.Metadata.ErrorCount == 0 {
+			t.Fatalf("failed to report an inaccessible output link: %+v", got)
+		}
+		return
+	}
 	if len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" {
 		t.Fatalf("lost an accessible output: %+v", got)
 	}
