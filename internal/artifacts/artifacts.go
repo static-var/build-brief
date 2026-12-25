@@ -26,6 +26,7 @@ const (
 	maxSnapshotClassEntries    = 16384
 	maxSnapshotCodegenEntries  = 16384
 	maxBundleEvidenceMembers   = 64
+	maxBundlePartialMembers    = 64
 	maxBundleEvidenceDirs      = 64
 	artifactTimeSkew           = time.Second
 )
@@ -114,6 +115,7 @@ type artifactCollector struct {
 	scope        []string
 	coveredHints map[string]bool
 	claimedHints []claimedHint
+	failedHints  map[string]bool
 	metadata     ScanMetadata
 }
 
@@ -362,31 +364,30 @@ type bundleMemberSnapshot struct {
 type bundleSnapshotEvidence struct {
 	rootModTimeUnixNano int64
 	members             []bundleMemberSnapshot
-	overflow            bundleOverflow
+	overflowSum         uint64
+	overflowComparable  bool
+	visibility          bundleVisibility
 }
 
 var bundleSeed = maphash.MakeSeed()
 
-// Only compare files that were visible at capture. Keep the individual
-// member checks for scans that lose access to another directory.
-type bundleOverflow struct {
-	sum        uint64
+type bundleVisibility struct {
 	unreadable []string
 	incomplete bool
 }
 
-func (b *bundleOverflow) omit(path string, capture bool) {
+func (b *bundleVisibility) omit(path string) {
 	if b.incomplete || b.excluded(path) {
 		return
 	}
-	if !capture || path == "" || len(b.unreadable) >= maxBundleEvidenceDirs {
+	if path == "" || len(b.unreadable) >= maxBundleEvidenceDirs {
 		b.incomplete = true
 		return
 	}
 	b.unreadable = append(b.unreadable, strings.Clone(path))
 }
 
-func (b *bundleOverflow) excluded(path string) bool {
+func (b *bundleVisibility) excluded(path string) bool {
 	for _, dir := range b.unreadable {
 		if rest, ok := strings.CutPrefix(path, dir); ok && (rest == "" || rest[0] == filepath.Separator) {
 			return true
@@ -1372,11 +1373,10 @@ func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
 		if before.bundle.rootModTimeUnixNano != current.bundle.rootModTimeUnixNano {
 			return true
 		}
-		a, b := before.bundle.overflow, current.bundle.overflow
-		if !a.incomplete && !b.incomplete && a.sum != b.sum {
+		if current.bundle.overflowComparable && before.bundle.overflowSum != current.bundle.overflowSum {
 			return true
 		}
-		return bundleMembersChanged(before.bundle.members, current.bundle.members, current.partial)
+		return bundleMembersChanged(before.bundle.members, current.bundle)
 	}
 	if current.partial {
 		// A partial size is unreliable. A newer visible timestamp can still show a rebuild.
@@ -1387,18 +1387,18 @@ func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
 		before.Kind != current.Kind
 }
 
-func bundleMembersChanged(beforeMembers, currentMembers []bundleMemberSnapshot, currentPartial bool) bool {
+func bundleMembersChanged(beforeMembers []bundleMemberSnapshot, current *bundleSnapshotEvidence) bool {
 	if len(beforeMembers) == 0 {
 		return false
 	}
-	currentByPath := make(map[string]bundleMemberSnapshot, len(currentMembers))
-	for _, member := range currentMembers {
+	currentByPath := make(map[string]bundleMemberSnapshot, len(current.members))
+	for _, member := range current.members {
 		currentByPath[member.relPath] = member
 	}
 	for _, prev := range beforeMembers {
 		cur, ok := currentByPath[prev.relPath]
 		if !ok {
-			if !currentPartial {
+			if !current.visibility.incomplete && !current.visibility.excluded(prev.relPath) {
 				return true
 			}
 			continue
@@ -1628,14 +1628,24 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 	var tracked map[string]struct{}
 	var members []bundleMemberSnapshot
 	var fileCount, dirCount int
-	var overflow bundleOverflow
+	var overflowSum uint64
+	var visibility bundleVisibility
+	overflowComparable := baseline != nil && !baseline.visibility.incomplete
+	baselineVisibility := &visibility
 	if baseline != nil {
-		overflow.unreadable = baseline.overflow.unreadable
-		overflow.incomplete = baseline.overflow.incomplete
+		baselineVisibility = &baseline.visibility
 	}
 	readError := func(path string, err error) {
 		summary.partial = true
-		overflow.omit(strings.TrimPrefix(path, rootDir), captureEvidence)
+		if captureEvidence || baseline != nil {
+			rel := strings.TrimPrefix(path, rootDir)
+			// Errors under a previously excluded directory do not hide
+			// any file that contributed to the baseline fingerprint.
+			if overflowComparable && !baseline.visibility.excluded(rel) {
+				overflowComparable = false
+			}
+			visibility.omit(rel)
+		}
 		if reportError != nil {
 			reportError(path, err)
 		}
@@ -1655,20 +1665,9 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 		if path == rootDir || entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		var memberPath string
-		canCapture := fileCount < maxBundleEvidenceMembers
-		if entry.IsDir() {
-			canCapture = dirCount < maxBundleEvidenceDirs
-		}
-		if tracked != nil || (captureEvidence && canCapture) {
-			if rel, err := filepath.Rel(rootDir, path); err == nil {
-				rel = filepath.ToSlash(rel)
-				if _, known := tracked[rel]; tracked == nil || known {
-					memberPath = rel
-				}
-			}
-		}
-		if entry.IsDir() && memberPath == "" {
+		rel := strings.TrimPrefix(path, rootDir)
+		_, known := tracked[rel]
+		if entry.IsDir() && !known && (!captureEvidence || dirCount >= maxBundleEvidenceDirs) {
 			return nil
 		}
 		info, err := entry.Info()
@@ -1677,36 +1676,41 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			return nil
 		}
 		modTime := info.ModTime().UnixNano()
-		var size int64
-		if !entry.IsDir() {
-			size = info.Size()
-			summary.SizeBytes += size
+		member := bundleMemberSnapshot{relPath: rel, modTimeUnixNano: modTime}
+		if entry.IsDir() {
+			dirCount++
+		} else {
+			member.sizeBytes = info.Size()
+			summary.SizeBytes += member.sizeBytes
 			summary.ModTimeUnixNano = max(summary.ModTimeUnixNano, modTime)
-			if memberPath == "" && (captureEvidence || baseline != nil) && !overflow.incomplete {
-				rel := strings.TrimPrefix(path, rootDir)
-				if !overflow.excluded(rel) {
-					overflow.sum ^= maphash.Comparable(bundleSeed, bundleMemberSnapshot{rel, modTime, size})
-				}
+			if !captureEvidence && baseline == nil {
+				return nil
 			}
-		}
-		// A directory timestamp records additions and deletions in readable siblings.
-		if memberPath != "" {
-			if entry.IsDir() {
-				dirCount++
-			} else {
-				fileCount++
+			included := !baselineVisibility.incomplete && !baselineVisibility.excluded(rel)
+			if included {
+				overflowSum ^= maphash.Comparable(bundleSeed, member)
 			}
-			members = append(members, bundleMemberSnapshot{
-				relPath: memberPath, modTimeUnixNano: modTime, sizeBytes: size,
-			})
+			// Reserve extra records for files returned by a partial read.
+			limit := maxBundleEvidenceMembers
+			if !included {
+				limit += maxBundlePartialMembers
+			}
+			if !known && (!captureEvidence || fileCount >= limit) {
+				return nil
+			}
+			fileCount++
 		}
+		member.relPath = strings.Clone(rel)
+		members = append(members, member)
 		return nil
 	})
 	if baseline != nil || (captureEvidence && summary.partial) {
 		summary.bundle = &bundleSnapshotEvidence{
 			rootModTimeUnixNano: initialModTime.UnixNano(),
 			members:             members,
-			overflow:            overflow,
+			overflowSum:         overflowSum,
+			overflowComparable:  overflowComparable,
+			visibility:          visibility,
 		}
 	}
 	return summary
