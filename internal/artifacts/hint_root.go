@@ -268,7 +268,9 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 	var target string
 	if link.search != nil {
 		target, err = link.search.Readlink(first)
-		if err != nil && !errors.Is(err, syscall.EINVAL) {
+		// Without a search handle only the verified, no-follow directory
+		// open can distinguish a direct output from an unresolved alias.
+		if err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, fs.ErrPermission) {
 			return nil, "", err
 		}
 	} else {
