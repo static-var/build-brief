@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+// Inject link text for paths that cannot be stored as native symlinks.
+func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
+	parents, err := c.buildLinkParents(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer parents.close()
+	return c.resolveBuildLink(rel, target, parents)
+}
+
 func TestAbsoluteBuildThroughDistinctCaseVariant(t *testing.T) {
 	for _, tc := range []struct {
 		name, project, variant, link string
@@ -508,5 +518,57 @@ func TestDistinctVariantRequiresCurrentCheckout(t *testing.T) {
 		if err := os.Remove(hop); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRelativeBuildDoesNotFollowReplacedModule(t *testing.T) {
+	parent := t.TempDir()
+	project := filepath.Join(parent, "checkout")
+	module := filepath.Join(project, "app")
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(parent, "shared/libs/app.jar"), "original")
+	if err := os.MkdirAll(module, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.FromSlash("../../shared"), filepath.Join(module, "out")); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(outside, "out/libs/app.jar"), "wrong")
+	if err := os.Symlink("out", filepath.Join(module, "build")); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	rel := filepath.Join("app", "build")
+	parents, err := c.buildLinkParents(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parents.close()
+	_, target, err := parents[len(parents)-1].lookup("build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(module, module+"-old"); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(outside, module); err != nil {
+		t.Fatal(err)
+	}
+	link, err := c.resolveBuildLink(rel, target, parents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.close()
+	data, err := link.root.ReadFile(filepath.Join("libs", "app.jar"))
+	if err != nil || string(data) != "original" {
+		t.Fatalf("followed a replacement module: %q, %v", data, err)
+	}
+	if next, err := c.readBuildLink(rel); !os.IsPermission(err) {
+		if next != nil {
+			next.close()
+		}
+		t.Fatalf("accepted a symlink in the module path: %v", err)
 	}
 }

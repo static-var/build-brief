@@ -115,7 +115,7 @@ type artifactCollector struct {
 	scope        []string
 	coveredHints map[string]bool
 	claimedHints []claimedHint
-	failedHints  map[string]bool
+	failedHints  map[string]fs.FileInfo
 	metadata     ScanMetadata
 }
 
