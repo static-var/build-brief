@@ -1127,7 +1127,13 @@ func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []s
 		}
 		// The pinned walk already read file metadata from the selected directory.
 		if dir == nil || entry.IsDir() {
-			pinned, err := collector.rootedEntry(path, entry)
+			var pinned *rootedArtifactEntry
+			var err error
+			if dir != nil && dir.file != nil {
+				pinned, err = dir.openedBundle(rootDir, path, entry)
+			} else {
+				pinned, err = collector.rootedEntry(path, entry)
+			}
 			if err != nil {
 				collector.setCoverage(path, hints, false)
 				collector.addError(rootDir, err)

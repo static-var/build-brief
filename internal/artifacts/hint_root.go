@@ -12,12 +12,16 @@ import (
 )
 
 type directHint struct {
+	file    *os.File
 	root    *os.Root
 	info    fs.FileInfo
 	openErr error
 }
 
 func (h *directHint) close() {
+	if h.file != nil {
+		_ = h.file.Close()
+	}
 	if h.root != nil {
 		_ = h.root.Close()
 	}
@@ -261,7 +265,15 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 	if !found || first != "outputs" && first != "tmp" {
 		return link.root, rel, nil
 	}
-	target, err := link.root.Readlink(first)
+	var target string
+	if link.search != nil {
+		target, err = link.search.Readlink(first)
+		if err != nil && !errors.Is(err, syscall.EINVAL) {
+			return nil, "", err
+		}
+	} else {
+		target, err = link.root.Readlink(first)
+	}
 	if err != nil {
 		return link.root, rel, nil
 	}
@@ -354,7 +366,13 @@ func (c *artifactCollector) resolveOutputDir(target string) (*os.Root, string, e
 				root, dir = link.root, "."
 				continue
 			}
-			info, err := fsutil.LstatConfined(root, next)
+			var info fs.FileInfo
+			var err error
+			if root == nil {
+				info, err = link.search.Lstat(next)
+			} else {
+				info, err = fsutil.LstatConfined(root, next)
+			}
 			if err != nil {
 				return err
 			}
@@ -365,7 +383,12 @@ func (c *artifactCollector) resolveOutputDir(target string) (*os.Root, string, e
 			if info.Mode()&fs.ModeSymlink == 0 {
 				return syscall.ENOTDIR
 			}
-			to, err := fsutil.ReadlinkConfined(root, next)
+			var to string
+			if root == nil {
+				to, err = link.search.Readlink(next)
+			} else {
+				to, err = fsutil.ReadlinkConfined(root, next)
+			}
 			if err != nil {
 				return err
 			}
@@ -387,7 +410,11 @@ func (c *artifactCollector) addWalkError(rootDir, path string, err error) {
 	if c.hintRoot != nil {
 		root, rel, lookupErr := c.artifactLocation(path)
 		if lookupErr == nil {
-			_, lookupErr = root.Lstat(rel)
+			if root == nil {
+				_, lookupErr = c.linkedBuild.search.Lstat(rel)
+			} else {
+				_, lookupErr = root.Lstat(rel)
+			}
 		}
 		if lookupErr != nil {
 			c.addError(rootDir, errors.New("could not verify output directory"))
@@ -407,6 +434,10 @@ func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rooted
 	root, rel, err := c.artifactLocation(path)
 	if err != nil {
 		return nil, err
+	}
+	if root == nil {
+		// A changed alias no longer names the directory we enumerated.
+		return nil, fs.ErrPermission
 	}
 	h := c.openRootedArtifact(root, rel)
 	if h == nil {

@@ -48,6 +48,20 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 	if err != nil {
 		return nil, err
 	}
+	if root == nil {
+		// Search access may not permit an os.Root for the build. Keep
+		// the opened output handle even when /dev/fd is unavailable.
+		file, err := c.linkedBuild.search.OpenDir(rel)
+		if file == nil {
+			return nil, err
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
+		return &directHint{file: file, info: info}, nil
+	}
 	rel, info, err := c.statRootedOutput(root, rel)
 	if os.IsNotExist(err) || err == nil && !info.IsDir() {
 		return nil, nil
