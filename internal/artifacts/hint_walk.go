@@ -138,6 +138,10 @@ func (h *directHint) openDescendant(rel string, entry fs.DirEntry) (*directHint,
 	if err != nil {
 		return nil, err
 	}
+	if h.root != nil {
+		dir, err := openBundleDirectory(h.root, rel, expected)
+		return &directHint{root: dir, info: expected, openErr: err}, nil
+	}
 	parent := h.file
 	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		child, err := fsutil.OpenPinnedDir(nil, parent, name)
