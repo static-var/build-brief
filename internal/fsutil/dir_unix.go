@@ -5,6 +5,7 @@ package fsutil
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -48,10 +49,30 @@ func OpenSearchDirectory(project *os.Root, path string, expected os.FileInfo) (*
 }
 
 func (d *SearchDirectory) OpenRoot(rel string) (*os.Root, error) {
-	handle, err := openBelow(d.File, rel, syscall.O_RDONLY)
-	if handle == nil {
-		return nil, err
+	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
+		return nil, os.ErrPermission
 	}
-	defer handle.Close()
-	return rootFromHandle(d.project, filepath.Join(d.path, rel), handle)
+	parent := d.File
+	for rest := rel; ; {
+		name, next, more := strings.Cut(rest, "/")
+		access := syscall.O_RDONLY
+		if more {
+			access = dirSearchFlag
+		}
+		child, err := openChildDirWithAccess(parent, name, access)
+		if parent != d.File {
+			parent.Close()
+		}
+		if err != nil {
+			if isSkipDirProbeErr(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if !more {
+			defer child.Close()
+			return rootFromBuildHandle(d.project, filepath.Join(d.path, rel), child)
+		}
+		parent, rest = child, next
+	}
 }
