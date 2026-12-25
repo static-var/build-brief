@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ const (
 	maxSnapshotArtifactEntries = 4096
 	maxSnapshotClassEntries    = 16384
 	maxSnapshotCodegenEntries  = 16384
+	maxBundleEvidenceMembers   = 64
+	maxBundleEvidenceDirs      = 64
 	artifactTimeSkew           = time.Second
 )
 
@@ -93,11 +96,18 @@ func MergeScanMetadata(left, right ScanMetadata) ScanMetadata {
 	return merged
 }
 
+type claimedHint struct {
+	path string
+	info fs.FileInfo
+}
+
 type artifactCollector struct {
+	available    *artifactCollector // bounded, scoped fallback for an unchanged build
 	artifacts    []Artifact
 	projectDir   string
 	scope        []string
 	coveredHints map[string]bool
+	claimedHints []claimedHint
 	metadata     ScanMetadata
 }
 
@@ -118,6 +128,15 @@ func newScopedArtifactCollector(projectDir string, prefixes []string) *artifactC
 		}
 	}
 	return collector
+}
+
+func (c *artifactCollector) record(artifact Artifact, changed bool) {
+	if changed {
+		c.add(artifact)
+		c.available = nil
+	} else if c.available != nil {
+		c.available.add(artifact)
+	}
 }
 
 func (c *artifactCollector) add(artifact Artifact) bool {
@@ -198,6 +217,14 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 		if !pathWithin(root, path) {
 			continue
 		}
+		if covered && len(c.scope) > 0 && filepath.Separator == '\\' {
+			rel, _ := filepath.Rel(root, path)
+			walked := relativeArtifactPath(c.projectDir, filepath.Join(root, rel))
+			if !c.matchesScope(Artifact{Path: walked}) {
+				continue
+			}
+		}
+		origPath := path
 		if !covered {
 			// A direct lookup must stop at the same outer bundle as the walk.
 			relative, _ := filepath.Rel(root, path)
@@ -214,18 +241,48 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 		if c.coveredHints == nil {
 			c.coveredHints = make(map[string]bool)
 		}
+		if origPath != path {
+			delete(c.coveredHints, origPath)
+		}
 		c.coveredHints[path] = covered
 	}
 }
 
-func (c *artifactCollector) claimHint(path string) bool {
+func (c *artifactCollector) isHintCoveredExact(path string) bool {
+	return c.coveredHints[path]
+}
+
+func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) bool {
 	if c.coveredHints[path] {
 		return false
 	}
-	if c.coveredHints == nil {
-		c.coveredHints = make(map[string]bool)
+	for existing, covered := range c.coveredHints {
+		if !covered || existing == path || !strings.EqualFold(existing, path) {
+			continue
+		}
+		if len(c.scope) > 0 && !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, existing)}) {
+			continue
+		}
+		if existingInfo, err := os.Lstat(existing); err == nil && os.SameFile(existingInfo, info) {
+			return false
+		}
 	}
-	c.coveredHints[path] = true
+	for _, claimed := range c.claimedHints {
+		if claimed.path == path {
+			return false
+		}
+		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && os.SameFile(claimed.info, info) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) bool {
+	if !c.canClaimResolvedHint(path, info) {
+		return false
+	}
+	c.claimedHints = append(c.claimedHints, claimedHint{path: path, info: info})
 	return true
 }
 
@@ -315,11 +372,23 @@ type Snapshot struct {
 	Metadata        SnapshotMetadata         `json:"-"`
 }
 
+type bundleMemberSnapshot struct {
+	relPath         string
+	modTimeUnixNano int64
+	sizeBytes       int64
+}
+
+type bundleSnapshotEvidence struct {
+	rootModTimeUnixNano int64
+	members             []bundleMemberSnapshot
+}
+
 type SnapshotEntry struct {
 	partial         bool
 	ModTimeUnixNano int64  `json:"-"`
 	SizeBytes       int64  `json:"-"`
 	Kind            string `json:"-"`
+	bundle          *bundleSnapshotEvidence
 }
 
 type snapshotCandidate struct {
@@ -466,9 +535,40 @@ func FindGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 }
 
 func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string) GeneratedResult {
+	return findGenerated(projectDir, startedAt, snapshot, hints, newArtifactCollector(projectDir))
+}
+
+// FindGeneratedOrAvailable prefers newly generated artifacts even outside the
+// requested scope. Only an unchanged build uses the scoped fallback.
+func FindGeneratedOrAvailable(projectDir string, startedAt time.Time, snapshot Snapshot, hints, projectPrefixes []string) GeneratedResult {
+	collector := newArtifactCollector(projectDir)
+	collector.available = newScopedArtifactCollector(projectDir, projectPrefixes)
+	result := findGenerated(projectDir, startedAt, snapshot, hints, collector)
+	if len(result.Artifacts) != 0 {
+		return result
+	}
+
+	var available AvailableResult
+	if cached := collector.available; cached != nil && result.Metadata.ErrorCount == 0 {
+		available = AvailableResult{Artifacts: cached.artifacts, Metadata: cached.finish()}
+	} else {
+		available = FindAvailableScopedWithMetadata(projectDir, hints, projectPrefixes)
+	}
+	// Gradle can remap a project path. An unscoped match is safe only if unique and complete.
+	if len(projectPrefixes) > 0 && len(available.Artifacts) == 0 {
+		unscoped := FindAvailableWithMetadata(projectDir, hints)
+		if unscoped.Metadata.Discovered == 1 && len(unscoped.Artifacts) == 1 && !unscoped.Metadata.Truncated && unscoped.Metadata.ErrorCount == 0 {
+			available = unscoped
+		}
+	}
+	result.Artifacts = available.Artifacts
+	result.Metadata = MergeScanMetadata(result.Metadata, available.Metadata)
+	return result
+}
+
+func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string, collector *artifactCollector) GeneratedResult {
 	hints, hintsTruncated := resolveScanHints(projectDir, hints)
 	threshold := startedAt.Add(-artifactTimeSkew)
-	collector := newArtifactCollector(projectDir)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.SnapshotTruncated = snapshot.Metadata.Truncated()
 	collector.metadata.Truncated = hintsTruncated || collector.metadata.SnapshotTruncated
@@ -966,7 +1066,7 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		artifact, state, ok := buildArtifact(path, entry, projectDir, nil)
+		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, true, nil, nil)
 		if !ok {
 			return nil
 		}
@@ -994,17 +1094,25 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 	}
 
 	collector.setCoverage(rootDir, hints, true)
-	partial := false
+	var partialDirs []string
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
+			partialDirs = partialDirs[:len(partialDirs)-1]
+		}
 		if walkErr != nil {
-			partial = true
+			if len(hints) > 0 {
+				partialDirs = append(partialDirs, path+string(filepath.Separator))
+			}
 			collector.setCoverage(path, hints, false)
 			collector.addError(path, walkErr)
 			return nil
 		}
 		// WalkDir can still return children after a directory read error.
-		if partial {
-			collector.setCoverage(path, hints, true)
+		if n := len(partialDirs); n > 0 {
+			relative := strings.TrimPrefix(path, partialDirs[n-1])
+			if !strings.ContainsRune(relative, filepath.Separator) {
+				collector.setCoverage(path, hints, true)
+			}
 		}
 		return visit(path, entry)
 	})
@@ -1012,26 +1120,23 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 
 func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
 	walkArtifactRoot(rootDir, collector, hints, func(path string, entry fs.DirEntry) error {
-		if entry.IsDir() {
-			artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
-			if ok {
-				if shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
-					collector.add(artifact)
-				}
-				// Capture records the whole bundle, including its nested outputs, as one artifact.
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-
-		artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
-		if !ok || !shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
+		var baseline *bundleSnapshotEvidence
+		if entry.IsDir() && snapshot.Captured {
+			baseline = snapshot.ArtifactEntries[relativeArtifactPath(projectDir, path)].bundle
+		}
+		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, false, baseline, collector.addError)
+		if !ok {
 			return nil
 		}
-		collector.add(artifact)
+		changed := shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries)
+		collector.record(artifact, changed)
+		if entry.IsDir() {
+			// Capture records the whole bundle, including its nested outputs, as one artifact.
+			return filepath.SkipDir
+		}
 		return nil
 	})
 }
@@ -1091,37 +1196,72 @@ func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnaps
 	return count
 }
 
+func relativeArtifactPath(projectDir, path string) string {
+	relativePath, err := filepath.Rel(projectDir, path)
+	if err != nil {
+		relativePath = path
+	}
+	return filepath.ToSlash(relativePath)
+}
+
 func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector) {
-	if !collector.claimHint(resolvedPath) {
+	if collector.isHintCoveredExact(resolvedPath) {
 		return
 	}
 	entry, err := os.Lstat(resolvedPath)
 	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
 		return
 	}
-
+	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
+		return
+	}
+	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
+	if !collector.matchesScope(Artifact{Path: artifactPath}) || !collector.canClaimResolvedHint(resolvedPath, entry) {
+		return
+	}
 	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, state, ok := buildArtifact(resolvedPath, dirEntry, projectDir, collector.addError)
+	var baseline *bundleSnapshotEvidence
+	if snapshot.Captured && entry.IsDir() {
+		if before, ok := snapshot.ArtifactEntries[artifactPath]; ok && before.partial {
+			baseline = before.bundle
+		}
+	}
+	artifact, state, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, baseline, collector.addError)
 	if !ok {
 		return
 	}
-	if !shouldReportHintState(artifact.Path, state, threshold, snapshot) {
-		return
+	if shouldReportHintState(artifact.Path, state, threshold, snapshot) {
+		collector.claimedHints = append(collector.claimedHints, claimedHint{path: resolvedPath, info: entry})
+		collector.record(artifact, true)
+	} else if cached := collector.available; cached != nil && cached.matchesScope(artifact) {
+		cached.coveredHints = collector.coveredHints
+		if cached.claimResolvedHint(resolvedPath, entry) {
+			cached.add(artifact)
+		}
 	}
-	collector.add(artifact)
 }
 
 func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
-	if !collector.claimHint(resolvedPath) {
+	if collector.isHintCoveredExact(resolvedPath) {
 		return
 	}
 	entry, err := os.Lstat(resolvedPath)
 	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
 		return
 	}
+	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
+		return
+	}
+	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
+	if !collector.matchesScope(Artifact{Path: artifactPath}) {
+		return
+	}
+	if !collector.claimResolvedHint(resolvedPath, entry) {
+		return
+	}
 
 	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, _, ok := buildArtifact(resolvedPath, dirEntry, projectDir, collector.addError)
+	artifact, _, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, nil, collector.addError)
 	if !ok {
 		return
 	}
@@ -1129,6 +1269,10 @@ func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifa
 }
 
 func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportError func(string, error)) (Artifact, SnapshotEntry, bool) {
+	return buildArtifactWithBaseline(path, entry, projectDir, false, nil, reportError)
+}
+
+func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error)) (Artifact, SnapshotEntry, bool) {
 	info, err := entry.Info()
 	if err != nil {
 		if reportError != nil {
@@ -1142,10 +1286,7 @@ func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportErro
 		return Artifact{}, SnapshotEntry{}, false
 	}
 
-	relativePath, err := filepath.Rel(projectDir, path)
-	if err != nil {
-		relativePath = path
-	}
+	artifactPath := relativeArtifactPath(projectDir, path)
 
 	state := SnapshotEntry{
 		ModTimeUnixNano: info.ModTime().UnixNano(),
@@ -1153,13 +1294,13 @@ func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportErro
 		Kind:            kind,
 	}
 	if entry.IsDir() {
-		state = directorySnapshot(path, info.ModTime(), reportError)
+		state = directorySnapshot(path, info.ModTime(), captureEvidence, baseline, reportError)
 		state.Kind = kind
 	}
 
 	return Artifact{
 		Kind:      kind,
-		Path:      filepath.ToSlash(relativePath),
+		Path:      artifactPath,
 		SizeBytes: state.SizeBytes,
 	}, state, true
 }
@@ -1182,11 +1323,46 @@ func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string
 }
 
 func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
-	if current.partial || before.partial {
+	if before.partial {
+		// A newly readable file can raise the maximum timestamp without a rebuild.
+		if before.bundle == nil || current.bundle == nil {
+			return false
+		}
+		if before.bundle.rootModTimeUnixNano != current.bundle.rootModTimeUnixNano {
+			return true
+		}
+		return bundleMembersChanged(before.bundle.members, current.bundle.members, current.partial)
+	}
+	if current.partial {
 		// A partial size is unreliable. A newer visible timestamp can still show a rebuild.
 		return current.ModTimeUnixNano > before.ModTimeUnixNano && modifiedSince(current.ModTimeUnixNano, threshold)
 	}
-	return before != current
+	return before.ModTimeUnixNano != current.ModTimeUnixNano ||
+		before.SizeBytes != current.SizeBytes ||
+		before.Kind != current.Kind
+}
+
+func bundleMembersChanged(beforeMembers, currentMembers []bundleMemberSnapshot, currentPartial bool) bool {
+	if len(beforeMembers) == 0 {
+		return false
+	}
+	currentByPath := make(map[string]bundleMemberSnapshot, len(currentMembers))
+	for _, member := range currentMembers {
+		currentByPath[member.relPath] = member
+	}
+	for _, prev := range beforeMembers {
+		cur, ok := currentByPath[prev.relPath]
+		if !ok {
+			if !currentPartial {
+				return true
+			}
+			continue
+		}
+		if cur.modTimeUnixNano != prev.modTimeUnixNano || cur.sizeBytes != prev.sizeBytes {
+			return true
+		}
+	}
+	return false
 }
 
 func shouldReportState(path string, current SnapshotEntry, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry) bool {
@@ -1406,12 +1582,44 @@ func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
 		return "", false
 	}
 
+	// A scoped case alias can bypass walk coverage. Keep the walk's outer
+	// bundle boundary and the alias spelling when looking up a standard output.
+	if strings.EqualFold(filepath.Ext(relativePath), ".xcframework") {
+		parts := strings.Split(relativePath, string(filepath.Separator))
+		for i, part := range parts {
+			if !strings.EqualFold(part, "build") {
+				continue
+			}
+			for _, root := range artifactRoots {
+				start := i + 1 + len(root.parts)
+				if start >= len(parts) || !slices.EqualFunc(parts[i+1:start], root.parts, strings.EqualFold) {
+					continue
+				}
+				for j := start; j < len(parts)-1; j++ {
+					if _, bundle := artifactKind(parts[j], true); bundle {
+						return filepath.Join(absoluteProjectDir, filepath.Join(parts[:j+1]...)), true
+					}
+				}
+				return absolutePath, true
+			}
+		}
+	}
 	return absolutePath, true
 }
 
-func directorySnapshot(rootDir string, initialModTime time.Time, reportError func(string, error)) SnapshotEntry {
+func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error)) SnapshotEntry {
 	summary := SnapshotEntry{
 		ModTimeUnixNano: initialModTime.UnixNano(),
+	}
+	var tracked map[string]struct{}
+	var members []bundleMemberSnapshot
+	var fileCount, dirCount int
+	if baseline != nil && len(baseline.members) > 0 {
+		tracked = make(map[string]struct{}, len(baseline.members))
+		for _, member := range baseline.members {
+			tracked[member.relPath] = struct{}{}
+		}
+		members = make([]bundleMemberSnapshot, 0, len(baseline.members))
 	}
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -1421,7 +1629,23 @@ func directorySnapshot(rootDir string, initialModTime time.Time, reportError fun
 			}
 			return nil
 		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+		if path == rootDir || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		var memberPath string
+		canCapture := fileCount < maxBundleEvidenceMembers
+		if entry.IsDir() {
+			canCapture = dirCount < maxBundleEvidenceDirs
+		}
+		if tracked != nil || (captureEvidence && canCapture) {
+			if rel, err := filepath.Rel(rootDir, path); err == nil {
+				rel = filepath.ToSlash(rel)
+				if _, known := tracked[rel]; tracked == nil || known {
+					memberPath = rel
+				}
+			}
+		}
+		if entry.IsDir() && memberPath == "" {
 			return nil
 		}
 		info, err := entry.Info()
@@ -1432,11 +1656,31 @@ func directorySnapshot(rootDir string, initialModTime time.Time, reportError fun
 			}
 			return nil
 		}
-		summary.SizeBytes += info.Size()
-		if modTime := info.ModTime().UnixNano(); modTime > summary.ModTimeUnixNano {
-			summary.ModTimeUnixNano = modTime
+		modTime := info.ModTime().UnixNano()
+		var size int64
+		if !entry.IsDir() {
+			size = info.Size()
+			summary.SizeBytes += size
+			summary.ModTimeUnixNano = max(summary.ModTimeUnixNano, modTime)
+		}
+		// A directory timestamp records additions and deletions in readable siblings.
+		if memberPath != "" {
+			if entry.IsDir() {
+				dirCount++
+			} else {
+				fileCount++
+			}
+			members = append(members, bundleMemberSnapshot{
+				relPath: memberPath, modTimeUnixNano: modTime, sizeBytes: size,
+			})
 		}
 		return nil
 	})
+	if baseline != nil || (captureEvidence && summary.partial) {
+		summary.bundle = &bundleSnapshotEvidence{
+			rootModTimeUnixNano: initialModTime.UnixNano(),
+			members:             members,
+		}
+	}
 	return summary
 }

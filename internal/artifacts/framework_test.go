@@ -168,3 +168,277 @@ func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
 		t.Errorf("expected only the hinted JAR and one read error: %+v", generated)
 	}
 }
+
+func TestPartialFrameworkDoesNotProveRebuild(t *testing.T) {
+	start := time.Now()
+	before := SnapshotEntry{partial: true, ModTimeUnixNano: start.Add(-time.Hour).UnixNano()}
+	for _, partial := range []bool{true, false} {
+		visible := SnapshotEntry{partial: partial, ModTimeUnixNano: start.UnixNano()}
+		if snapshotChanged(before, visible, start) {
+			t.Errorf("a newly readable file was mistaken for a rebuild (partial=%v)", partial)
+		}
+	}
+}
+
+func TestRecoveredBundleHintUsesPlatformCaseRules(t *testing.T) {
+	project := t.TempDir()
+	const bundle = "custom/Hidden.framework"
+	writeFile(t, filepath.Join(project, bundle, "Kit.xcframework", "Info.plist"), "kit")
+	alias := filepath.Join(project, "custom", "hidden.framework")
+	sameFS := false
+	if info1, err1 := os.Lstat(filepath.Join(project, bundle)); err1 == nil {
+		if info2, err2 := os.Lstat(alias); err2 == nil && os.SameFile(info1, info2) {
+			sameFS = true
+		}
+	}
+	if !sameFS {
+		// Case-sensitive filesystem: create a second distinct bundle differing only in case.
+		writeFile(t, filepath.Join(alias, "Info.plist"), "lower")
+	}
+	hints := []string{
+		filepath.Join(project, bundle, "Kit.xcframework"),
+		alias,
+	}
+	c := newArtifactCollector(project)
+	c.setCoverage(filepath.Join(project, "custom"), hints, false)
+	info0, err := os.Lstat(hints[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	info1, err := os.Lstat(hints[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.claimResolvedHint(hints[0], info0) {
+		t.Fatalf("expected first bundle hint %q to be claimed", hints[0])
+	}
+	wantSecond := !sameFS
+	if got := c.claimResolvedHint(hints[1], info1); got != wantSecond {
+		t.Fatalf("claimResolvedHint(%q) = %v, want %v (sameFS=%v)", hints[1], got, wantSecond, sameFS)
+	}
+}
+
+func TestHintDeduplicationScopeLookupAndStaleCoverage(t *testing.T) {
+	project := t.TempDir()
+	// Out-of-scope first hint must not suppress an in-scope case-variant alias.
+	writeFile(t, filepath.Join(project, "app", "out.jar"), "jar")
+	scoped := FindAvailableScopedWithMetadata(project, []string{"APP/out.jar", "app/out.jar"}, []string{"app"})
+	if len(scoped.Artifacts) != 1 || scoped.Artifacts[0].Path != "app/out.jar" {
+		t.Fatalf("out-of-scope first hint suppressed in-scope artifact: %+v", scoped)
+	}
+
+	// Nonexistent first hint must not suppress an existing second hint.
+	writeFile(t, filepath.Join(project, "custom", "lower.jar"), "jar")
+	available := FindAvailableWithMetadata(project, []string{"custom/NONEXISTENT.jar", "custom/lower.jar"})
+	if len(available.Artifacts) != 1 || available.Artifacts[0].Path != "custom/lower.jar" {
+		t.Fatalf("nonexistent hint suppressed valid artifact: %+v", available)
+	}
+
+	// Rewriting a covered hint to its outer bundle removes stale exact coverage.
+	root := filepath.Join(project, "app", "build", "XCFrameworks")
+	nested := filepath.Join(root, "unreadable", "Hidden.framework", "Kit.xcframework")
+	outer := filepath.Join(root, "unreadable", "Hidden.framework")
+	hints := []string{nested}
+	c := newArtifactCollector(project)
+	c.setCoverage(root, hints, true)
+	if !c.coveredHints[nested] {
+		t.Fatalf("expected nested hint to start covered")
+	}
+	c.setCoverage(filepath.Join(root, "unreadable"), hints, false)
+	if hints[0] != outer {
+		t.Fatalf("expected rewritten hint %q, got %q", outer, hints[0])
+	}
+	if _, stale := c.coveredHints[nested]; stale {
+		t.Fatalf("expected stale exact coverage key %q to be deleted", nested)
+	}
+	if c.coveredHints[outer] {
+		t.Fatalf("expected outer bundle %q to be uncovered", outer)
+	}
+}
+
+func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
+	project := t.TempDir()
+	const kit = "app/build/XCFrameworks/Kit.xcframework"
+	hidden := filepath.Join(project, kit, "a_hidden")
+	for i := range maxBundleEvidenceMembers + 10 {
+		writeFile(t, filepath.Join(hidden, fmt.Sprintf("f-%03d.dat", i)), "hidden")
+	}
+	visible := filepath.Join(project, kit, "z_visible", "output")
+	writeFile(t, visible, "v1")
+	oldTime := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(visible, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0755) })
+	if _, err := os.ReadDir(hidden); err == nil {
+		t.Skip("process can still read the directory")
+	}
+
+	before := Capture(project)
+	beforeEntry, ok := before.ArtifactEntries[kit]
+	if !ok || !beforeEntry.partial || beforeEntry.bundle == nil {
+		t.Fatalf("expected partial baseline with bundle evidence, got %+v", beforeEntry)
+	}
+	started := time.Now().Add(time.Hour)
+
+	// 1. Permission recovery with many newly readable files before z_visible must NOT report a rebuild.
+	if err := os.Chmod(hidden, 0755); err != nil {
+		t.Fatal(err)
+	}
+	recovered := FindGeneratedWithMetadata(project, started, before, nil)
+	if len(recovered.Artifacts) != 0 {
+		t.Fatalf("permission recovery without rebuild was reported as generated: %+v", recovered.Artifacts)
+	}
+
+	// 2. Modifying a known visible member MUST report a rebuild even while hidden is unreadable again.
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Add and remove a file in a readable sibling while the baseline is partial.
+	dir := filepath.Dir(visible)
+	added := filepath.Join(dir, "added")
+	writeFile(t, added, "new")
+	later := started.Add(time.Minute)
+	if err := os.Chtimes(dir, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, before, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", kit) {
+		t.Errorf("missing nested addition: %+v", got.Artifacts)
+	}
+	withAdded := Capture(project)
+	if err := os.Remove(added); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindGeneratedWithMetadata(project, started, withAdded, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", kit) {
+		t.Errorf("missing nested deletion: %+v", got.Artifacts)
+	}
+	before = Capture(project)
+	writeFile(t, visible, "v2-updated")
+	rebuiltPartial := FindGeneratedWithMetadata(project, started, before, nil)
+	if len(rebuiltPartial.Artifacts) != 1 || rebuiltPartial.Artifacts[0].Path != kit {
+		t.Fatalf("expected rebuild of known visible member under partial read, got %+v", rebuiltPartial)
+	}
+
+	// 3. Modifying a known visible member MUST also report a rebuild after hidden recovers with >64 files.
+	if err := os.Chmod(hidden, 0755); err != nil {
+		t.Fatal(err)
+	}
+	rebuiltFull := FindGeneratedWithMetadata(project, started, before, nil)
+	if len(rebuiltFull.Artifacts) != 1 || rebuiltFull.Artifacts[0].Path != kit {
+		t.Fatalf("expected rebuild of known visible member after recovery, got %+v", rebuiltFull)
+	}
+
+	// 4. Bundle directory itself changing (with zero visible files at baseline) MUST report a rebuild.
+	const emptyKit = "app/build/XCFrameworks/Empty.xcframework"
+	emptyHidden := filepath.Join(project, emptyKit, "hidden")
+	writeFile(t, filepath.Join(emptyHidden, "Info.plist"), "secret")
+	if err := os.Chmod(emptyHidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(emptyHidden, 0755) })
+	beforeEmpty := Capture(project)
+	kitDir := filepath.Join(project, emptyKit)
+	writeFile(t, filepath.Join(kitDir, "new-member"), "fresh")
+	newDirTime := time.Now().Add(2 * time.Minute)
+	if err := os.Chtimes(kitDir, newDirTime, newDirTime); err != nil {
+		t.Fatal(err)
+	}
+	rebuiltDir := FindGeneratedWithMetadata(project, started, beforeEmpty, nil)
+	if len(rebuiltDir.Artifacts) != 1 || rebuiltDir.Artifacts[0].Path != emptyKit {
+		t.Fatalf("expected bundle dir mtime change to report rebuild, got %+v", rebuiltDir)
+	}
+
+	// 5. Partial bundle evidence remains bounded when many visible files exist.
+	const bigKit = "app/build/XCFrameworks/Big.xcframework"
+	for i := range maxBundleEvidenceMembers + 25 {
+		writeFile(t, filepath.Join(project, bigKit, fmt.Sprintf("v-%03d.dat", i)), "x")
+	}
+	bigHidden := filepath.Join(project, bigKit, "hidden")
+	writeFile(t, filepath.Join(bigHidden, "Info.plist"), "x")
+	if err := os.Chmod(bigHidden, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bigHidden, 0755) })
+	for i := range maxBundleEvidenceDirs + 10 {
+		if err := os.Mkdir(filepath.Join(project, bigKit, fmt.Sprintf("dir-%03d", i)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bigBefore := Capture(project)
+	if got := len(bigBefore.ArtifactEntries[bigKit].bundle.members); got != maxBundleEvidenceMembers+maxBundleEvidenceDirs {
+		t.Errorf("unexpected number of tracked files and directories: %d", got)
+	}
+	// Directories sort first, but must not take the last tracked file's slot.
+	tracked := filepath.Join(project, bigKit, fmt.Sprintf("v-%03d.dat", maxBundleEvidenceMembers-1))
+	writeFile(t, tracked, "changed")
+	if got := FindGeneratedWithMetadata(project, started, bigBefore, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
+		t.Fatalf("missed an in-place rewrite after many directories: %+v", got)
+	}
+}
+
+func TestRejectedAliasesDoNotClaimHints(t *testing.T) {
+	project := t.TempDir()
+	const actual = "APP/build/libs/Lib.jar"
+	const alias = "app/build/libs/lib.jar"
+	path := filepath.Join(project, actual)
+	writeFile(t, path, "old")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(project, alias)); err != nil {
+		t.Skip("requires case-insensitive lookup")
+	}
+	scoped := FindAvailableScopedWithMetadata(project, []string{actual, alias}, []string{"app"})
+	if !containsArtifact(scoped.Artifacts, "JAR", alias) {
+		t.Errorf("walk coverage suppressed in-scope alias: %+v", scoped)
+	}
+	before := Capture(project)
+	writeFile(t, path, "new and larger")
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	c := newArtifactCollector(project)
+	for _, rel := range []string{alias, actual} {
+		addHintArtifact(filepath.Join(project, rel), project, time.Now(), before, c)
+	}
+	if !containsArtifact(c.artifacts, "JAR", actual) {
+		t.Errorf("rejected alias suppressed a size change: %+v", c.artifacts)
+	}
+}
+
+func TestRepeatedGeneratedBundleHintsReportOneReadError(t *testing.T) {
+	project := t.TempDir()
+	const bundle = "app/build/custom/Kit.xcframework"
+	hidden := filepath.Join(project, bundle, "hidden")
+	writeFile(t, filepath.Join(hidden, "Info.plist"), "hidden")
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0755) })
+	if _, err := os.ReadDir(hidden); err == nil {
+		t.Skip("process can still read the directory")
+	}
+	hints := []string{bundle, filepath.Join(project, bundle)}
+	got := FindGeneratedWithMetadata(project, time.Time{}, Snapshot{}, hints)
+	if !containsArtifact(got.Artifacts, "XCFRAMEWORK", bundle) || got.Metadata.Discovered != 1 || got.Metadata.ErrorCount != 1 {
+		t.Fatalf("expected one bundle and one read error: %+v", got)
+	}
+}
+
+func TestScopedBundleAliasStopsAtOuterFramework(t *testing.T) {
+	project := t.TempDir()
+	const outer = "app/build/XCFrameworks/Wrapper.framework"
+	const nested = outer + "/Kit.xcframework"
+	writeFile(t, filepath.Join(project, "APP/build/XCFrameworks/Wrapper.framework/Kit.xcframework/Info.plist"), "kit")
+	if _, err := os.Stat(filepath.Join(project, nested)); err != nil {
+		t.Skip("requires case-insensitive lookup")
+	}
+	got := FindAvailableScopedWithMetadata(project, []string{nested}, []string{"app"})
+	if got.Metadata.Discovered != 1 || !containsArtifact(got.Artifacts, "FRAMEWORK", outer) {
+		t.Fatalf("expected only the in-scope outer bundle: %+v", got)
+	}
+}

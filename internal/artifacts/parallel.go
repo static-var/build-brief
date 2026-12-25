@@ -379,8 +379,12 @@ func (w *scanWindow) submitGenerated(buildDir string, threshold time.Time, snaps
 	origHints := slices.Clone(w.hints)
 	ch := make(chan scannedBuildResult, 1)
 	w.active = append(w.active, scannedBuildSlot{ch: ch})
+	local := newArtifactCollector(w.projectDir)
+	if w.collector.available != nil {
+		local.available = newArtifactCollector(w.projectDir)
+		local.available.scope = w.collector.available.scope
+	}
 	go func() {
-		local := newArtifactCollector(w.projectDir)
 		var cc, gc int
 		scanBuildDir(buildDir, w.projectDir, threshold, snapshot, local, localHints, &cc, &gc)
 		ch <- scannedBuildResult{
@@ -460,6 +464,11 @@ func mergeCollector(dst, src *artifactCollector) {
 		dst.metadata.Truncated = true
 	}
 
+	if len(dst.artifacts) > 0 {
+		dst.available = nil
+	} else if dst.available != nil && src.available != nil {
+		mergeCollector(dst.available, src.available)
+	}
 	dst.metadata.ErrorCount += src.metadata.ErrorCount
 	for _, msg := range src.metadata.Errors {
 		if len(dst.metadata.Errors) >= maxScanErrors || dst.metadata.ErrorBytes+int64(len(msg)) > maxScanErrorBytes {
