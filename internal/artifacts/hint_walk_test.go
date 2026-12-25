@@ -75,3 +75,46 @@ func pinnedWalkHint(t *testing.T, dir string) *directHint {
 	}
 	return &directHint{root: root, info: info}
 }
+
+func TestHintWalkBoundsOpenDirectories(t *testing.T) {
+	fdDir := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		fdDir = "/proc/self/fd"
+	}
+	dir := filepath.Join(t.TempDir(), "Kit.framework")
+	deep := dir
+	for range 64 {
+		deep = filepath.Join(deep, "d")
+	}
+	file := filepath.Join(deep, "Kit")
+	writeFile(t, file, "binary")
+	h := pinnedWalkHint(t, dir)
+	count := func() (int, error) {
+		f, err := os.Open(fdDir)
+		if err != nil {
+			return 0, err
+		}
+		defer f.Close()
+		names, err := f.Readdirnames(-1)
+		return len(names), err
+	}
+	before, err := count()
+	if err != nil {
+		t.Skip(err)
+	}
+	found := false
+	err = h.walkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || path != file {
+			return err
+		}
+		found = true
+		now, err := count()
+		if err == nil && now > before+8 {
+			t.Errorf("kept %d additional descriptors open at depth 64", now-before)
+		}
+		return err
+	})
+	if err != nil || !found {
+		t.Fatalf("deep file found = %v, err = %v", found, err)
+	}
+}
