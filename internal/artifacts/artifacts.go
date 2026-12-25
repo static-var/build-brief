@@ -1130,29 +1130,26 @@ func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []s
 				collector.setCoverage(path, hints, true)
 			}
 		}
-		// The pinned walk already read file metadata from the selected directory.
-		if dir == nil || entry.IsDir() {
-			var pinned *rootedArtifactEntry
-			var err error
-			if dir != nil && dir.file != nil {
-				pinned, err = dir.openedBundle(rootDir, path, entry)
-			} else {
-				pinned, err = collector.rootedEntry(path, entry)
-			}
-			if err != nil {
-				collector.setCoverage(path, hints, false)
-				collector.addError(rootDir, err)
-				if entry.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if pinned != nil {
-				defer pinned.hint.close()
-				entry = pinned
-			}
+		var pinned *rootedArtifactEntry
+		var err error
+		if dir == nil {
+			pinned, err = collector.rootedEntry(path, entry)
+		} else if entry.IsDir() {
+			pinned, err = dir.openedBundle(rootDir, path, entry)
 		}
-		err := visit(path, entry)
+		if err != nil {
+			collector.setCoverage(path, hints, false)
+			collector.addError(rootDir, err)
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if pinned != nil {
+			defer pinned.hint.close()
+			entry = pinned
+		}
+		err = visit(path, entry)
 		if err == filepath.SkipDir && len(hints) > 0 && strings.EqualFold(filepath.Ext(path), ".framework") {
 			collector.keepOuterBundle(path, entry, hints)
 		}

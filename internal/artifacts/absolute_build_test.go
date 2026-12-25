@@ -212,7 +212,7 @@ func TestCaseVariantCheckoutMustBeDirectory(t *testing.T) {
 }
 
 func TestCheckoutAliasCrossesIntermediateVolume(t *testing.T) {
-	base := t.TempDir()
+	base := localAliasTempDir(t)
 	alias, physical := filepath.Join(base, "alias"), filepath.Join(base, "physical")
 	project := filepath.Join(physical, "checkout")
 	for _, dir := range []string{alias, project, filepath.Join(base, "other")} {
