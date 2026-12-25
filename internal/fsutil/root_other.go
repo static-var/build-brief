@@ -43,13 +43,26 @@ func openDirectoryChild(parent *os.Root, name string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	actual, err := child.Stat(".")
-	if err == nil && os.SameFile(expected, actual) {
-		return child, nil
-	}
-	_ = child.Close()
-	if err != nil {
+	if err := checkDirectoryChild(parent, child, name, expected); err != nil {
+		_ = child.Close()
 		return nil, err
 	}
-	return nil, os.ErrPermission
+	return child, nil
+}
+
+func checkDirectoryChild(parent, child *os.Root, name string, expected os.FileInfo) error {
+	actual, err := child.Stat(".")
+	if err != nil {
+		return err
+	}
+	// Windows Lstat opens the entry itself, even if a new link now points
+	// to the same directory that we opened.
+	entry, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !entry.IsDir() || entry.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || !os.SameFile(expected, actual) || !os.SameFile(entry, actual) {
+		return os.ErrPermission
+	}
+	return nil
 }
