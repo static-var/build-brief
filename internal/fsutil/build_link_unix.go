@@ -44,7 +44,12 @@ func reopenBuildTarget(project *os.Root, rel string, handle *os.File) (*os.Root,
 	if errors.Is(err, unix.ENAMETOOLONG) {
 		// Cleaning can change the meaning of ".." after a link. Require
 		// the shorter name to match the directory already opened by openat.
-		return reopenWithoutFDPath(project, filepath.Clean(rel), handle)
+		retry, retryErr := reopenWithoutFDPath(project, filepath.Clean(rel), handle)
+		if errors.Is(retryErr, os.ErrNotExist) || errors.Is(retryErr, unix.ENOTDIR) {
+			// Only the shorter spelling was missing. The original target was open.
+			return nil, err
+		}
+		return retry, retryErr
 	}
 	return root, err
 }
