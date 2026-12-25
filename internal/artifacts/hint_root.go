@@ -54,10 +54,19 @@ func (c *artifactCollector) bindBuildLink(buildDir string) func() {
 	if err != nil {
 		return nil
 	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(c.hintRoot.Name(), filepath.Dir(rel)) + string(filepath.Separator) + target
+	// Resolve links inside the checkout through its original handle too.
+	sep := string(filepath.Separator)
+	dir, err := c.hintRoot.OpenRoot(rel + sep + ".")
+	if err != nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(c.hintRoot.Name(), filepath.Dir(rel)) + sep + target
+		}
+		if local, relErr := filepath.Rel(c.hintRoot.Name(), target); relErr == nil && filepath.IsLocal(local) && target == filepath.Clean(target) {
+			dir, err = c.hintRoot.OpenRoot(local + sep + ".")
+		} else {
+			dir, err = os.OpenRoot(target + sep + ".")
+		}
 	}
-	dir, err := os.OpenRoot(target + string(filepath.Separator) + ".")
 	if err != nil {
 		return nil
 	}
@@ -124,8 +133,11 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 		if pinErr != nil || err != nil || !os.SameFile(pinned, current) {
 			c.rootChanged = true
 			c.artifacts = nil
-			c.metadata.Discovered = 0
-			c.metadata.Truncated = true
+			c.metadata = ScanMetadata{
+				Truncated:         true,
+				HintsTruncated:    c.metadata.HintsTruncated,
+				SnapshotTruncated: c.metadata.SnapshotTruncated,
+			}
 			c.addError(c.projectDir, errors.New("project directory changed during artifact discovery"))
 		}
 	}
