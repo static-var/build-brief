@@ -222,6 +222,13 @@ func (c *artifactCollector) claimHint(path string) bool {
 	if c.coveredHints[path] {
 		return false
 	}
+	if filepath.Separator == '\\' {
+		for existing, covered := range c.coveredHints {
+			if covered && strings.EqualFold(existing, path) {
+				return false
+			}
+		}
+	}
 	if c.coveredHints == nil {
 		c.coveredHints = make(map[string]bool)
 	}
@@ -984,17 +991,25 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 	}
 
 	collector.setCoverage(rootDir, hints, true)
-	partial := false
+	var partialDirs []string
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
+			partialDirs = partialDirs[:len(partialDirs)-1]
+		}
 		if walkErr != nil {
-			partial = true
+			if len(hints) > 0 {
+				partialDirs = append(partialDirs, path+string(filepath.Separator))
+			}
 			collector.setCoverage(path, hints, false)
 			collector.addError(path, walkErr)
 			return nil
 		}
 		// WalkDir can still return children after a directory read error.
-		if partial {
-			collector.setCoverage(path, hints, true)
+		if n := len(partialDirs); n > 0 {
+			relative := strings.TrimPrefix(path, partialDirs[n-1])
+			if !strings.ContainsRune(relative, filepath.Separator) {
+				collector.setCoverage(path, hints, true)
+			}
 		}
 		return visit(path, entry)
 	})
@@ -1172,7 +1187,11 @@ func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string
 }
 
 func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
-	if current.partial || before.partial {
+	if before.partial {
+		// A newly readable file can raise the maximum timestamp without a rebuild.
+		return false
+	}
+	if current.partial {
 		// A partial size is unreliable. A newer visible timestamp can still show a rebuild.
 		return current.ModTimeUnixNano > before.ModTimeUnixNano && modifiedSince(current.ModTimeUnixNano, threshold)
 	}

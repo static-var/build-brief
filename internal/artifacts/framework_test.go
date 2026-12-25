@@ -168,3 +168,24 @@ func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
 		t.Errorf("expected only the hinted JAR and one read error: %+v", generated)
 	}
 }
+
+func TestPartialFrameworkDoesNotProveRebuild(t *testing.T) {
+	start := time.Now()
+	before := SnapshotEntry{partial: true, ModTimeUnixNano: start.Add(-time.Hour).UnixNano()}
+	for _, partial := range []bool{true, false} {
+		visible := SnapshotEntry{partial: partial, ModTimeUnixNano: start.UnixNano()}
+		if snapshotChanged(before, visible, start) {
+			t.Errorf("a newly readable file was mistaken for a rebuild (partial=%v)", partial)
+		}
+	}
+}
+
+func TestRecoveredBundleHintUsesPlatformCaseRules(t *testing.T) {
+	root := t.TempDir()
+	hints := []string{filepath.Join(root, "Hidden.framework", "Kit.xcframework"), filepath.Join(root, "hidden.framework")}
+	c := newArtifactCollector(root)
+	c.setCoverage(root, hints, false)
+	if !c.claimHint(hints[0]) || c.claimHint(hints[1]) != (filepath.Separator == '/') {
+		t.Fatalf("incorrect bundle identity for %v", hints)
+	}
+}
