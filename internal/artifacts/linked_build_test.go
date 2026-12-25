@@ -81,3 +81,91 @@ func TestAbsoluteBuildLinkThroughProjectAliasWithUnrelatedHint(t *testing.T) {
 		t.Fatalf("lost linked output under checkout alias: %+v", got)
 	}
 }
+
+func TestLinkedBuildRetainsProjectOutputAliases(t *testing.T) {
+	for _, absolute := range []bool{false, true} {
+		project := t.TempDir()
+		module := filepath.Join(project, "app")
+		target := filepath.Join(module, "real-build")
+		if err := os.MkdirAll(target, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(module, "shared", "apk", "app.apk"), "apk")
+		if err := os.Symlink("../shared", filepath.Join(target, "outputs")); err != nil {
+			t.Skip(err)
+		}
+		link := "real-build"
+		if absolute {
+			link = target
+		}
+		if err := os.Symlink(link, filepath.Join(module, "build")); err != nil {
+			t.Skip(err)
+		}
+		hints := []string{"unrelated.jar"}
+		available := FindAvailableWithMetadata(project, hints)
+		generated := FindGeneratedWithMetadata(project, time.Time{}, Snapshot{}, hints)
+		for _, got := range []AvailableResult{available, {Artifacts: generated.Artifacts, Metadata: generated.Metadata}} {
+			if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "app/build/outputs/apk/app.apk" {
+				t.Fatalf("lost project output under %q: %+v", link, got)
+			}
+		}
+	}
+}
+
+func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "app")
+	build := filepath.Join(project, "build")
+	archive := filepath.Join(project, "out", "libs", "app.jar")
+	writeFile(t, archive, "old")
+	if err := os.Symlink("out", build); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, archive, "replacement")
+	if err := os.Symlink("out", build); err != nil {
+		t.Fatal(err)
+	}
+	scanAvailableBuildDir(build, project, c, nil)
+	if err := os.Rename(project, project+"-other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(project+"-old", project); err != nil {
+		t.Fatal(err)
+	}
+	c.finishScan()
+	if len(c.artifacts) != 1 || c.artifacts[0].SizeBytes != 3 {
+		t.Fatalf("used a different checkout: %+v", c.artifacts)
+	}
+}
+
+func TestUnverifiedWalkErrorHidesChildName(t *testing.T) {
+	project := t.TempDir()
+	build := filepath.Join(project, "build")
+	if err := os.Mkdir(build, 0700); err != nil {
+		t.Fatal(err)
+	}
+	external := t.TempDir()
+	hidden := filepath.Join(external, "apk", "private-variant")
+	if err := os.MkdirAll(hidden, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(build, "outputs")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Chmod(hidden, 0); err != nil {
+		t.Skip(err)
+	}
+	defer os.Chmod(hidden, 0700)
+	if _, err := os.ReadDir(hidden); err == nil {
+		t.Skip("test needs an unreadable directory")
+	}
+	got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+	if got.Metadata.ErrorCount == 0 || strings.Contains(strings.Join(got.Metadata.Errors, " "), "private-variant") {
+		t.Fatalf("unsafe diagnostics: %+v", got.Metadata)
+	}
+}
