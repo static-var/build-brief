@@ -88,7 +88,7 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 	if err != nil {
 		return nil, err
 	}
-	rel, info, err := statRootedOutput(root, rel)
+	rel, info, err := c.statRootedOutput(root, rel)
 	if os.IsNotExist(err) || err == nil && !info.IsDir() {
 		return nil, nil
 	}

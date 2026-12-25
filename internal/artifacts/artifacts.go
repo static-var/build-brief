@@ -104,6 +104,7 @@ type artifactCollector struct {
 	available    *artifactCollector // bounded, scoped fallback for an unchanged build
 	linkedBuild  *linkedBuildRoot
 	hintRoot     *os.Root
+	hintAlias    string
 	rootChanged  bool
 	artifacts    []Artifact
 	projectDir   string
@@ -526,6 +527,7 @@ func FindGeneratedOrAvailable(projectDir string, startedAt time.Time, snapshot S
 func (c *artifactCollector) fallbackCollector(prefixes []string) *artifactCollector {
 	fallback := newScopedArtifactCollector(c.projectDir, prefixes)
 	fallback.hintRoot = c.hintRoot
+	fallback.hintAlias = c.hintAlias
 	return fallback
 }
 

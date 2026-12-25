@@ -245,3 +245,57 @@ func TestBoundBuildTargetSurvivesLinkChange(t *testing.T) {
 		t.Fatalf("reported replacement archive of size %d", got.hint.info.Size())
 	}
 }
+
+func TestBuildTargetWithParentStepAfterAlias(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires Unix path resolution")
+	}
+	project := t.TempDir()
+	for _, rel := range []string{"sub/deeper", "sub/real-build", "real-build"} {
+		if err := os.MkdirAll(filepath.Join(project, rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, target := range map[string]string{"hop": "sub/deeper", "build": "hop/../real-build", "sub/real-build/outputs": "../shared"} {
+		if err := os.Symlink(target, filepath.Join(project, path)); err != nil {
+			t.Skip(err)
+		}
+	}
+	writeFile(t, filepath.Join(project, "sub/shared/apk/app.apk"), "apk")
+	got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || !containsArtifact(got.Artifacts, "APK", "build/outputs/apk/app.apk") {
+		t.Fatalf("lost the resolved build's sibling output: %+v", got)
+	}
+}
+
+func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
+	project := t.TempDir()
+	target := filepath.Join(project, "real")
+	writeFile(t, filepath.Join(target, "libs/app.jar"), "jar")
+	build := filepath.Join(project, "build")
+	if err := os.Symlink("real", build); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	link, err := c.openBuildLink("build", "real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.root.Close()
+	link.dir = build
+	c.linkedBuild = link
+	root, rel, err := c.artifactLocation(filepath.Join(build, "libs/app.jar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(target, target+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, filepath.Join(target, "libs/app.jar"), "replacement")
+	info, err := root.Lstat(rel)
+	if err != nil || info.Size() != 3 {
+		t.Fatalf("did not keep original output: %v, %v", info, err)
+	}
+}
