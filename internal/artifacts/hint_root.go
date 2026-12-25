@@ -36,8 +36,9 @@ type rootedArtifactEntry struct {
 }
 
 type linkedBuildRoot struct {
-	dir  string
-	root *os.Root
+	projectPath string
+	dir         string
+	root        *os.Root
 }
 
 // A standard build directory can point to a separate output volume.
@@ -54,27 +55,64 @@ func (c *artifactCollector) bindBuildLink(buildDir string) func() {
 	if err != nil {
 		return nil
 	}
-	// Resolve links inside the checkout through its original handle too.
+	link := &linkedBuildRoot{dir: buildDir}
 	sep := string(filepath.Separator)
-	dir, err := c.hintRoot.OpenRoot(rel + sep + ".")
-	if err != nil {
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(c.hintRoot.Name(), filepath.Dir(rel)) + sep + target
-		}
-		if local, relErr := filepath.Rel(c.hintRoot.Name(), target); relErr == nil && filepath.IsLocal(local) && target == filepath.Clean(target) {
-			dir, err = c.hintRoot.OpenRoot(local + sep + ".")
+	if !filepath.IsAbs(target) {
+		link.root, err = c.hintRoot.OpenRoot(rel + sep + ".")
+		if err == nil {
+			link.projectPath = rel
 		} else {
-			dir, err = os.OpenRoot(target + sep + ".")
+			link.root, err = fsutil.OpenRelativeBuildTarget(c.hintRoot, filepath.Dir(rel), target)
 		}
+	} else if local, relErr := filepath.Rel(c.hintRoot.Name(), target); relErr == nil && filepath.IsLocal(local) && target == filepath.Clean(target) {
+		link.projectPath = local
+		link.root, err = c.hintRoot.OpenRoot(local + sep + ".")
+	} else {
+		link.root, err = os.OpenRoot(target + sep + ".")
 	}
-	if err != nil {
+	if err != nil || link.root == nil {
 		return nil
 	}
-	c.linkedBuild = &linkedBuildRoot{dir: buildDir, root: dir}
+	c.linkedBuild = link
 	return func() {
 		c.linkedBuild = nil
-		_ = dir.Close()
+		_ = link.root.Close()
 	}
+}
+
+// Keep the full checkout available to links between sibling output folders.
+// Only an external build uses its own directory as the lookup boundary.
+func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, error) {
+	base := c.projectDir
+	link := c.linkedBuild
+	if link != nil {
+		base = link.dir
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, "", fs.ErrPermission
+	}
+	if link == nil {
+		return c.hintRoot, rel, nil
+	}
+	if link.projectPath != "" {
+		return c.hintRoot, filepath.Join(link.projectPath, rel), nil
+	}
+	return link.root, rel, nil
+}
+
+func (c *artifactCollector) addWalkError(rootDir, path string, err error) {
+	if c.hintRoot != nil {
+		root, rel, lookupErr := c.artifactLocation(path)
+		if lookupErr == nil {
+			_, lookupErr = root.Lstat(rel)
+		}
+		if lookupErr != nil {
+			c.addError(rootDir, errors.New("could not verify output directory"))
+			return
+		}
+	}
+	c.addError(path, err)
 }
 
 func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rootedArtifactEntry, error) {
@@ -84,20 +122,11 @@ func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rooted
 	if _, ok := artifactKind(entry.Name(), entry.IsDir()); !ok {
 		return nil, nil
 	}
-	var h *directHint
-	if link := c.linkedBuild; link != nil {
-		rel, err := filepath.Rel(link.dir, path)
-		if err != nil || !filepath.IsLocal(rel) {
-			return nil, fs.ErrPermission
-		}
-		h = openRootedArtifact(link.root, rel)
-	} else {
-		full, err := filepath.Abs(path)
-		if err != nil {
-			return nil, err
-		}
-		h = c.openHint(full)
+	root, rel, err := c.artifactLocation(path)
+	if err != nil {
+		return nil, err
 	}
+	h := openRootedArtifact(root, rel)
 	if h == nil {
 		return nil, errors.New("could not verify artifact in the selected project")
 	}
