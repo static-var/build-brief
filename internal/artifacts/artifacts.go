@@ -229,8 +229,8 @@ func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool
 		origPath := path
 		if !covered {
 			// A direct lookup must stop at the same outer bundle as the walk.
-			relative, _ := filepath.Rel(root, path)
-			parent := root
+			parent := filepath.Dir(root)
+			relative, _ := filepath.Rel(parent, path)
 			for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
 				parent = filepath.Join(parent, part)
 				if _, ok := artifactKind(part, true); ok {
@@ -1136,6 +1136,7 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 		}
 		pinned, err := collector.rootedEntry(path, entry)
 		if err != nil {
+			collector.setCoverage(path, hints, false)
 			collector.addError(rootDir, err)
 			if entry.IsDir() {
 				return filepath.SkipDir

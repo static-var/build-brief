@@ -62,3 +62,22 @@ func TestRejectedStandardRootDoesNotExposeCandidate(t *testing.T) {
 		t.Fatalf("external output disclosed: %+v", got)
 	}
 }
+
+func TestAbsoluteBuildLinkThroughProjectAliasWithUnrelatedHint(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "real")
+	project := filepath.Join(parent, "project")
+	alias := filepath.Join(base, "alias")
+	target := filepath.Join(project, "real-build")
+	writeFile(t, filepath.Join(target, "libs", "app.jar"), "jar")
+	if err := os.Symlink(parent, alias); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Symlink(target, filepath.Join(project, "build")); err != nil {
+		t.Skip(err)
+	}
+	got := FindAvailableWithMetadata(filepath.Join(alias, "project"), []string{"unrelated.jar"})
+	if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/libs/app.jar" {
+		t.Fatalf("lost linked output under checkout alias: %+v", got)
+	}
+}

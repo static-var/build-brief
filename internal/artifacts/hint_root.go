@@ -124,8 +124,11 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 		if pinErr != nil || err != nil || !os.SameFile(pinned, current) {
 			c.rootChanged = true
 			c.artifacts = nil
-			c.metadata.Discovered = 0
-			c.metadata.Truncated = true
+			c.metadata = ScanMetadata{
+				Truncated:         true,
+				HintsTruncated:    c.metadata.HintsTruncated,
+				SnapshotTruncated: c.metadata.SnapshotTruncated,
+			}
 			c.addError(c.projectDir, errors.New("project directory changed during artifact discovery"))
 		}
 	}
