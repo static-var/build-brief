@@ -12,6 +12,7 @@ import (
 )
 
 func lockReclaimGuard(file *os.File, deadline time.Time) error {
+	backoff := initialGuardBackoff
 	for {
 		err := windows.LockFileEx(
 			windows.Handle(file.Fd()),
@@ -30,7 +31,10 @@ func lockReclaimGuard(file *os.File, deadline time.Time) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("tracking lock reclamation is in progress: %s", file.Name())
 		}
-		time.Sleep(lockPollInterval)
+		time.Sleep(backoff)
+		if backoff < lockPollInterval {
+			backoff = min(backoff*2, lockPollInterval)
+		}
 	}
 }
 
