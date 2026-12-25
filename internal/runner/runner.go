@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"build-brief/internal/artifacts"
+	"build-brief/internal/fsutil"
 	"build-brief/internal/gradle"
 )
 
@@ -328,12 +329,7 @@ func finalizeRawLogFile(path string) (string, error) {
 }
 
 func pruneProjectRawLogs(logDir, projectDir, keepPath string) error {
-	dir, err := os.Open(logDir)
-	if err != nil {
-		return err
-	}
-	entries, err := dir.ReadDir(-1)
-	_ = dir.Close()
+	entries, err := fsutil.ReadDirUnsorted(logDir)
 	if err != nil {
 		return err
 	}
