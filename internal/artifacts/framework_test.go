@@ -119,3 +119,34 @@ func TestEscapedArtifactScanErrors(t *testing.T) {
 		t.Fatalf("unexpected scan error: %q", msg)
 	}
 }
+
+func TestUnreadableSiblingDoesNotInvalidateScannedOutputs(t *testing.T) {
+	project := t.TempDir()
+	const root = "app/build/XCFrameworks/"
+	const nested = root + "Wrapper.framework/Kit.xcframework"
+	writeFile(t, filepath.Join(project, nested, "Info.plist"), "kit")
+	for i := range maxArtifactsReported + 1 {
+		writeFile(t, filepath.Join(project, root, fmt.Sprintf("lib-%02d.jar", i)), "jar")
+	}
+	blocked := filepath.Join(project, root, "unreadable")
+	writeFile(t, filepath.Join(blocked, "ignored"), "contents")
+	before := Capture(project)
+	const recovered = root + "unreadable/recovered.jar"
+	writeFile(t, filepath.Join(project, recovered), "recovered")
+	if err := os.Chmod(blocked, 0100); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0755) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("process can still read the directory")
+	}
+	hints := []string{nested, root + "lib-20.jar", recovered}
+	available := FindAvailableWithMetadata(project, hints)
+	if available.Metadata.ErrorCount != 1 || available.Metadata.Discovered != maxArtifactsReported+3 {
+		t.Errorf("expected a single discovery per output and one read error: %+v", available.Metadata)
+	}
+	generated := FindGeneratedWithMetadata(project, time.Time{}, before, hints)
+	if generated.Metadata.ErrorCount != 1 || generated.Metadata.Discovered != 1 || !containsArtifact(generated.Artifacts, "JAR", recovered) {
+		t.Errorf("expected only the hinted JAR and one read error: %+v", generated)
+	}
+}

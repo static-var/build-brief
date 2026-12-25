@@ -15,8 +15,7 @@ import (
 const (
 	maxArtifactsReported       = 20
 	maxScanErrors              = 8
-	maxScanCoverageRoots       = 64
-	maxScanHints               = maxScanCoverageRoots
+	maxScanHints               = 64
 	maxScanHintBytes           = 64 * 1024
 	maxHintsPerLine            = 64
 	maxHintBytesPerLine        = 64 * 1024
@@ -95,18 +94,17 @@ func MergeScanMetadata(left, right ScanMetadata) ScanMetadata {
 }
 
 type artifactCollector struct {
-	artifacts     []Artifact
-	projectDir    string
-	scope         []string
-	coverageRoots []string
-	metadata      ScanMetadata
+	artifacts    []Artifact
+	projectDir   string
+	scope        []string
+	coveredHints map[string]bool
+	metadata     ScanMetadata
 }
 
 func newArtifactCollector(projectDir string) *artifactCollector {
 	return &artifactCollector{
-		artifacts:     make([]Artifact, 0, maxArtifactsReported),
-		projectDir:    projectDir,
-		coverageRoots: make([]string, 0, maxScanCoverageRoots),
+		artifacts:  make([]Artifact, 0, maxArtifactsReported),
+		projectDir: projectDir,
 	}
 }
 
@@ -187,48 +185,24 @@ func (c *artifactCollector) addError(path string, err error) {
 	c.metadata.ErrorBytes += int64(len(message))
 }
 
-// addCoverage records only roots that can contain one of the supplied hints.
-// The root is recorded after a complete walk, so hint suppression never relies
-// on a path merely looking like a conventional Gradle output path.
-func (c *artifactCollector) addCoverage(rootDir string, hints []string) {
+// Coverage applies to the bounded hints. A failed subtree can still have a
+// searchable, directly named output without invalidating its siblings.
+func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool) {
 	if len(hints) == 0 {
 		return
 	}
-	if len(c.coverageRoots) >= maxScanCoverageRoots {
-		c.metadata.Truncated = true
-		return
-	}
-	root, ok := absoluteCleanPath(rootDir)
-	if !ok {
+	root, err := filepath.Abs(dir)
+	if err != nil {
 		return
 	}
 	for _, path := range hints {
 		if pathWithin(root, path) {
-			c.coverageRoots = append(c.coverageRoots, root)
-			return
+			if c.coveredHints == nil {
+				c.coveredHints = make(map[string]bool)
+			}
+			c.coveredHints[path] = covered
 		}
 	}
-}
-
-func (c *artifactCollector) covered(path string) bool {
-	absolute, ok := absoluteCleanPath(path)
-	if !ok {
-		return false
-	}
-	for _, root := range c.coverageRoots {
-		if pathWithin(root, absolute) {
-			return true
-		}
-	}
-	return false
-}
-
-func absoluteCleanPath(path string) (string, bool) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Clean(absolute), true
 }
 
 func pathWithin(root, path string) bool {
@@ -986,10 +960,10 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 	}
 
 	// The walk visits a bundle as one output even if its internal size scan fails.
-	complete := true
+	collector.setCoverage(rootDir, hints, true)
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			complete = false
+			collector.setCoverage(path, hints, false)
 			collector.addError(path, walkErr)
 			return nil
 		}
@@ -1015,9 +989,6 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 		collector.add(artifact)
 		return nil
 	})
-	if complete {
-		collector.addCoverage(rootDir, hints)
-	}
 }
 
 func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, match func(path string) bool) {
@@ -1076,8 +1047,8 @@ func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnaps
 }
 
 func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector) {
-	if collector.covered(resolvedPath) {
-		// A complete scan already covered this path. Do not turn a repeated log
+	if collector.coveredHints[resolvedPath] {
+		// The walk already covered this path. Do not turn a repeated log
 		// hint into a second discovery after the original candidate was evicted.
 		return
 	}
@@ -1098,7 +1069,7 @@ func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snaps
 }
 
 func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
-	if collector.covered(resolvedPath) {
+	if collector.coveredHints[resolvedPath] {
 		return
 	}
 	entry, err := os.Lstat(resolvedPath)
@@ -1219,10 +1190,10 @@ func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCo
 	}
 
 	// The walk visits a bundle as one output even if its internal size scan fails.
-	complete := true
+	collector.setCoverage(rootDir, hints, true)
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			complete = false
+			collector.setCoverage(path, hints, false)
 			collector.addError(path, walkErr)
 			return nil
 		}
@@ -1244,9 +1215,6 @@ func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCo
 		collector.add(artifact)
 		return nil
 	})
-	if complete {
-		collector.addCoverage(rootDir, hints)
-	}
 }
 
 func sortArtifacts(artifacts []Artifact) {
