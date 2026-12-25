@@ -486,7 +486,7 @@ func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rooted
 	if err != nil {
 		return nil, err
 	}
-	h := c.openRootedArtifact(root, rel)
+	h, _ := c.openRootedArtifact(root, rel)
 	if h == nil {
 		return nil, errors.New("could not verify artifact in the selected project")
 	}
@@ -548,13 +548,24 @@ func (c *artifactCollector) finishScan() ScanMetadata {
 }
 
 func (c *artifactCollector) openHint(resolvedPath string) *directHint {
+	hint, err := c.lookupHint(resolvedPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		_, bundle := artifactKind(filepath.Base(resolvedPath), true)
+		if bundle && c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, resolvedPath)}) {
+			c.addError(resolvedPath, err)
+		}
+	}
+	return hint
+}
+
+func (c *artifactCollector) lookupHint(resolvedPath string) (*directHint, error) {
 	root := c.hintRoot
 	if root == nil {
-		return nil
+		return nil, nil
 	}
 	rel, err := filepath.Rel(root.Name(), resolvedPath)
 	if err != nil || !filepath.IsLocal(rel) {
-		return nil
+		return nil, nil
 	}
 	return c.openRootedArtifact(root, rel)
 }
@@ -572,31 +583,30 @@ func (c *artifactCollector) statRootedOutput(root *os.Root, rel string) (string,
 	return rel, info, err
 }
 
-func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) *directHint {
+func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) (*directHint, error) {
 	rel, info, err := c.statRootedOutput(root, rel)
 	if errors.Is(err, fs.ErrPermission) {
 		if _, bundle := artifactKind(filepath.Base(rel), true); bundle {
 			dir, dirErr := fsutil.OpenConfinedDirectory(root, rel)
 			if dirErr != nil || dir == nil {
-				return nil
+				return nil, dirErr
 			}
 			info, err = dir.Stat(".")
 			if err != nil {
 				dir.Close()
-				return nil
+				return nil, err
 			}
-			return &directHint{root: dir, info: info}
+			return &directHint{root: dir, info: info}, nil
 		}
 		info, err = fsutil.StatConfinedFile(root, rel)
 	}
 	if err != nil || info == nil || info.Mode()&fs.ModeSymlink != 0 {
-		return nil
+		return nil, nil
 	}
 	if info.IsDir() {
-		bundle, _ := openBundleHint(root, rel, info)
-		return bundle
+		return openBundleHint(root, rel, info)
 	}
-	return &directHint{info: info}
+	return &directHint{info: info}, nil
 }
 
 func openBundleHint(root *os.Root, rel string, expected fs.FileInfo) (*directHint, error) {
@@ -643,7 +653,7 @@ func (c *artifactCollector) rewriteAbsoluteAlias(root *os.Root, rel string) (str
 }
 
 func (c *artifactCollector) sameHintFile(path string, info fs.FileInfo) bool {
-	hint := c.openHint(path)
+	hint, _ := c.lookupHint(path)
 	if hint == nil {
 		return false
 	}
