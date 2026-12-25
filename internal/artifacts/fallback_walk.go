@@ -75,6 +75,13 @@ func (c *artifactCollector) outputPath(path string) (*os.Root, string, error) {
 	return root, rel, nil
 }
 
+func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.FileInfo)) {
+	root, rel, err := c.outputPath(path)
+	if err == nil {
+		fsutil.WalkConfinedFiles(root, rel, visit)
+	}
+}
+
 func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error) {
 	root, rel, err := c.outputPath(path)
 	if err != nil {

@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"build-brief/internal/fsutil"
 )
 
 const (
@@ -1208,10 +1206,7 @@ func (c *artifactCollector) countChangedFiles(rootDir string, threshold time.Tim
 			count++
 		}
 	}
-	root, rel, err := c.outputPath(rootDir)
-	if err == nil {
-		fsutil.WalkConfinedFiles(root, rel, check)
-	}
+	c.walkOutputFiles(rootDir, check)
 	return count
 }
 
