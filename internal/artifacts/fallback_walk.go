@@ -27,7 +27,6 @@ func (c *artifactCollector) collectFallback(hints []string) {
 			if closeLink := c.bindBuildLink(build); closeLink != nil {
 				defer closeLink()
 			} else if !entry.IsDir() {
-				c.addError(build, fs.ErrPermission)
 				return nil
 			}
 			for _, root := range artifactRoots {
@@ -76,6 +75,17 @@ func (c *artifactCollector) outputPath(path string) (*os.Root, string, error) {
 }
 
 func (c *artifactCollector) walkOutputFiles(path string, visit func(string, fs.FileInfo)) {
+	// Only kotlin-classes has an intermediate output folder. A local
+	// tmp link is valid, but the output directory itself must not be a link.
+	if filepath.Base(path) == "kotlin-classes" {
+		dir, err := c.openOutputDirectory(path)
+		if err != nil || dir == nil {
+			return
+		}
+		defer dir.close()
+		fsutil.WalkConfinedFiles(dir.root, ".", visit)
+		return
+	}
 	root, rel, err := c.outputPath(path)
 	if err == nil {
 		fsutil.WalkConfinedFiles(root, rel, visit)
@@ -87,7 +97,7 @@ func (c *artifactCollector) openOutputDirectory(path string) (*directHint, error
 	if err != nil {
 		return nil, err
 	}
-	info, err := root.Lstat(rel)
+	rel, info, err := statRootedOutput(root, rel)
 	if os.IsNotExist(err) || err == nil && !info.IsDir() {
 		return nil, nil
 	}
