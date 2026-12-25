@@ -163,7 +163,11 @@ func (c *checkoutRoot) linkTarget(projectDir, link, target string) (string, erro
 		current, err := junitCheckoutInfo(target[:len(prefix)])
 		return target[len(prefix):], err == nil && os.SameFile(pinned, current)
 	}
-	for _, dir := range []string{project.Dir, project.Alias, c.alias} {
+	// A nested checkout alias must be removed in full before opening the
+	// suffix under the pinned root.
+	names := []string{project.Dir, project.Alias, c.alias}
+	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	for _, dir := range names {
 		if dir == "" {
 			continue
 		}

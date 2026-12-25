@@ -119,8 +119,20 @@ func TestJUnitAbsoluteLinkKeepsCheckoutSpelling(t *testing.T) {
 }
 
 func TestJUnitCheckoutAliasAfterParentStep(t *testing.T) {
-	project := t.TempDir()
-	alias := filepath.Join(t.TempDir(), "checkout")
+	t.Run("sibling", func(t *testing.T) { testCheckoutAliasAfterParentStep(t, false) })
+	t.Run("nested", func(t *testing.T) { testCheckoutAliasAfterParentStep(t, true) })
+}
+
+func testCheckoutAliasAfterParentStep(t *testing.T, nested bool) {
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := project
+	if !nested {
+		base = t.TempDir()
+	}
+	alias := filepath.Join(base, "checkout")
 	if err := os.Symlink(project, alias); err != nil {
 		t.Skip(err)
 	}
