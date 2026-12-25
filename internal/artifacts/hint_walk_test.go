@@ -62,6 +62,66 @@ func TestHintWalkRejectsSwappedLink(t *testing.T) {
 	}
 }
 
+func TestBundleWalkRetriesUnverifiedEntries(t *testing.T) {
+	for _, change := range []string{"removed", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			project := t.TempDir()
+			dir := filepath.Join(project, "build", "libs")
+			bundle := filepath.Join(dir, "Kit.framework")
+			writeFile(t, filepath.Join(dir, "A.jar"), "jar")
+			writeFile(t, filepath.Join(bundle, "Kit"), "original")
+			c := newArtifactCollector(project)
+			c.pinHints()
+			defer c.closeHints()
+
+			// The directory listing includes both entries before the first visit.
+			walkArtifactEntries(dir, c, []string{bundle}, pinnedWalkHint(t, dir), func(path string, entry fs.DirEntry) error {
+				switch entry.Name() {
+				case "A.jar":
+					if err := os.Rename(bundle, bundle+".old"); err != nil {
+						t.Fatal(err)
+					}
+					if change == "replaced" {
+						writeFile(t, filepath.Join(bundle, "Kit"), "new")
+					}
+				case "Kit.framework":
+					t.Error("visited an unverified bundle")
+					return fs.SkipDir
+				}
+				return nil
+			})
+			if c.metadata.ErrorCount != 1 || c.isHintCoveredExact(bundle) {
+				t.Fatalf("expected one failed lookup and a retry, got %+v, coverage %v", c.metadata, c.coveredHints)
+			}
+			if change == "removed" {
+				writeFile(t, filepath.Join(bundle, "Kit"), "new")
+			}
+			addAvailableHintArtifact(bundle, project, c)
+			if len(c.artifacts) != 1 || c.artifacts[0].SizeBytes != 3 {
+				t.Fatalf("expected the new bundle on retry, got %+v", c.artifacts)
+			}
+		})
+	}
+}
+
+func TestUnreadableBundleRetainsVerifiedEntry(t *testing.T) {
+	project := t.TempDir()
+	const hint = "build/libs/Kit.framework"
+	bundle := filepath.Join(project, hint)
+	writeFile(t, filepath.Join(bundle, "Kit"), "binary")
+	if err := os.Chmod(bundle, 0); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bundle, 0700) })
+	if _, err := os.ReadDir(bundle); !os.IsPermission(err) {
+		t.Skip("requires an unreadable bundle")
+	}
+	got := FindAvailableWithMetadata(project, []string{hint})
+	if got.Metadata.ErrorCount != 1 || len(got.Artifacts) != 1 || !containsArtifact(got.Artifacts, "FRAMEWORK", hint) {
+		t.Fatalf("expected the verified framework and one read error, got %+v", got)
+	}
+}
+
 func pinnedWalkHint(t *testing.T, dir string) *directHint {
 	t.Helper()
 	root, err := os.OpenRoot(dir)

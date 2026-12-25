@@ -112,7 +112,9 @@ func (h *directHint) openedBundle(base, path string, entry fs.DirEntry) (*rooted
 	if err != nil {
 		return nil, err
 	}
-	dir, err := openBundleDirectory(h.root, rel, info)
-	bundle := &directHint{root: dir, info: info, openErr: err}
+	bundle, err := openBundleHint(h.root, rel, info)
+	if err != nil {
+		return nil, err
+	}
 	return &rootedArtifactEntry{hintEntry{entry, entry.Name()}, bundle}, nil
 }

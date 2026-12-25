@@ -592,11 +592,28 @@ func (c *artifactCollector) openRootedArtifact(root *os.Root, rel string) *direc
 	if err != nil || info == nil || info.Mode()&fs.ModeSymlink != 0 {
 		return nil
 	}
-	h := &directHint{info: info}
 	if info.IsDir() {
-		h.root, h.openErr = openBundleDirectory(root, rel, info)
+		bundle, _ := openBundleHint(root, rel, info)
+		return bundle
 	}
-	return h
+	return &directHint{info: info}
+}
+
+func openBundleHint(root *os.Root, rel string, expected fs.FileInfo) (*directHint, error) {
+	dir, err := openBundleDirectory(root, rel, expected)
+	if err != nil {
+		// An identity mismatch also returns fs.ErrPermission. Only an OS
+		// access denial can leave a verified but unreadable bundle.
+		var errno syscall.Errno
+		if !errors.As(err, &errno) || !errors.Is(errno, fs.ErrPermission) {
+			return nil, err
+		}
+		current, statErr := root.Lstat(rel)
+		if statErr != nil || !current.IsDir() || current.Mode()&fs.ModeSymlink != 0 || !os.SameFile(expected, current) {
+			return nil, err
+		}
+	}
+	return &directHint{root: dir, info: expected, openErr: err}, nil
 }
 
 // os.Root rejects absolute links. Translate one verified local target at a
