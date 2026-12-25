@@ -14,43 +14,81 @@ import (
 type buildParent struct {
 	root *os.Root
 	rel  string
+	info fs.FileInfo
 }
 
 type buildParents []buildParent
 
 func (dirs *buildParents) close() {
-	for _, parent := range *dirs {
-		parent.root.Close()
+	for len(*dirs) != 0 {
+		dirs.pop()
 	}
-	*dirs = nil
 }
 
-func (dirs *buildParents) up() {
+func (dirs *buildParents) pop() {
 	last := len(*dirs) - 1
-	parent := &(*dirs)[last]
-	if parent.rel != "." {
-		parent.rel = filepath.Dir(parent.rel)
-	} else if last > 0 {
+	if parent := (*dirs)[last]; parent.rel == "." {
 		parent.root.Close()
-		*dirs = (*dirs)[:last]
 	}
+	*dirs = (*dirs)[:last]
 }
 
-// Keep deep or search-only paths relative to the last open handle.
-func (dirs *buildParents) enter(child string, info fs.FileInfo) error {
+// Keep the descriptor budget bounded. When reopening a deeper parent,
+// verify its identity before reading any of its entries.
+func (p buildParent) open() (*os.Root, error) {
+	if p.rel == "." {
+		return p.root.OpenRoot(".")
+	}
+	dir, err := fsutil.OpenConfinedDirectory(p.root, p.rel)
+	if err != nil {
+		return nil, err
+	}
+	if dir == nil {
+		return nil, fs.ErrPermission
+	}
+	info, err := dir.Stat(".")
+	if err != nil || !fsutil.SameFile(p.info, info) {
+		dir.Close()
+		return nil, fs.ErrPermission
+	}
+	return dir, nil
+}
+
+func (p buildParent) lookup(name string) (fs.FileInfo, string, error) {
+	dir := p.root
+	if p.rel != "." {
+		var err error
+		dir, err = p.open()
+		if errors.Is(err, syscall.EACCES) {
+			return fsutil.LookupSearchChild(p.root, p.rel, p.info, name)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		defer dir.Close()
+	}
+	info, err := dir.Lstat(name)
+	if err != nil || !isBuildRedirect(info) {
+		return info, "", err
+	}
+	target, err := dir.Readlink(name)
+	return info, target, err
+}
+
+func (dirs *buildParents) enter(name string, info fs.FileInfo) error {
 	const maxParents = 16
-	parent := &(*dirs)[len(*dirs)-1]
+	parent := (*dirs)[len(*dirs)-1]
 	if parent.rel == "." && len(*dirs) < maxParents {
-		dir, err := openBundleDirectory(parent.root, child, info)
+		dir, err := openBundleDirectory(parent.root, name, info)
 		if err == nil {
-			*dirs = append(*dirs, buildParent{dir, "."})
+			*dirs = append(*dirs, buildParent{root: dir, rel: "."})
 			return nil
 		}
 		if !errors.Is(err, syscall.EACCES) {
 			return err
 		}
 	}
-	parent.rel = child
+	*dirs = append(*dirs, buildParent{parent.root, filepath.Join(parent.rel, name), info})
 	return nil
 }
 
@@ -64,6 +102,10 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 	defer parents.close()
 	sep := string(filepath.Separator)
 	var path string
+	canonical := c.hintAlias
+	if canonical == "" {
+		canonical = c.hintRoot.Name()
+	}
 	hops := 0
 	for target != "" {
 		if filepath.IsAbs(target) {
@@ -73,7 +115,7 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 			if err != nil {
 				return nil, err
 			}
-			parents = append(parents, buildParent{volume, "."})
+			parents = append(parents, buildParent{root: volume, rel: "."})
 			target = strings.TrimPrefix(absoluteBuildPath(target), path)
 		}
 		part, rest, _ := strings.Cut(target, sep)
@@ -84,44 +126,45 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 			continue
 		case "..":
 			path = filepath.Dir(path)
-			parents.up()
+			if len(parents) > 1 {
+				parents.pop()
+			}
 			continue
 		}
 		next := filepath.Join(path, part)
-		local, err := c.checkoutAt(next)
-		if err != nil {
-			return nil, err
-		}
-		if local && (c.hintAlias == "" || strings.EqualFold(next, c.hintAlias)) {
+		if next == canonical {
 			project, err := c.hintRoot.OpenRoot(".")
 			if err != nil {
 				return nil, err
 			}
-			parents = append(parents, buildParent{project, "."})
+			parents = append(parents, buildParent{root: project, rel: "."})
 			path = next
 			continue
 		}
-		child := filepath.Join(parent.rel, part)
-		link := c.hintAlias
-		if !local {
-			info, err := fsutil.LstatConfined(parent.root, child)
+		// A checkout alias can have a different physical parent even when
+		// its spelling differs from the canonical name only in case.
+		link := canonical
+		if next != c.hintRoot.Name() {
+			info, redirect, err := parent.lookup(part)
+			variant := c.variantOf(next)
+			if variant != "" && (err != nil || !info.IsDir() || isBuildRedirect(info) ||
+				!parents.verifyVariant(variant, next, c.hintRoot, info)) {
+				return nil, fs.ErrPermission
+			}
 			if err != nil {
 				return nil, err
 			}
-			if info.IsDir() {
+			if info.IsDir() && !isBuildRedirect(info) {
 				path = next
-				if err := parents.enter(child, info); err != nil {
+				if err := parents.enter(part, info); err != nil {
 					return nil, err
 				}
 				continue
 			}
-			if info.Mode()&fs.ModeSymlink == 0 {
+			if redirect == "" {
 				return nil, syscall.ENOTDIR
 			}
-			link, err = fsutil.ReadlinkConfined(parent.root, child)
-			if err != nil {
-				return nil, err
-			}
+			link = redirect
 		}
 		hops++
 		if hops > 40 {
@@ -129,38 +172,43 @@ func (c *artifactCollector) openAbsoluteBuild(target string) (*os.Root, error) {
 		}
 		target = filepath.FromSlash(link) + sep + target
 	}
-	last := parents[len(parents)-1]
-	return fsutil.OpenConfinedDirectory(last.root, last.rel)
+	return parents[len(parents)-1].open()
 }
 
-// A case variant can be a distinct tree even when its leaf name matches.
-// Accept it only while the original checkout can still be verified.
-func (c *artifactCollector) checkoutAt(path string) (bool, error) {
-	for _, name := range []string{c.hintRoot.Name(), c.hintAlias} {
-		if !strings.EqualFold(name, path) {
-			continue
-		}
-		if name == path || matchesRoot(c.hintRoot, path) {
-			return true, nil
-		}
-		if !matchesRoot(c.hintRoot, name) || !distinctBuildNames(name, path) {
-			return false, fs.ErrPermission
+func (c *artifactCollector) variantOf(path string) string {
+	for _, name := range []string{c.hintAlias, c.hintRoot.Name()} {
+		if strings.EqualFold(name, path) {
+			return name
 		}
 	}
-	return false, nil
+	return ""
 }
 
-// Prove the first different component names two entries in the same
-// directory. Two successive stats can instead see a rename on one entry.
-func distinctBuildNames(original, other string) bool {
+// Check both names under the same ancestor that selected the candidate.
+func (dirs buildParents) verifyVariant(original, other string, project *os.Root, candidate fs.FileInfo) bool {
+	if pinned, err := project.Stat("."); err == nil && fsutil.SameFile(pinned, candidate) {
+		return true
+	}
+	owner := original
+	i := len(dirs) - 1
 	for filepath.Dir(original) != filepath.Dir(other) {
 		a, b := filepath.Dir(original), filepath.Dir(other)
-		if a == original || b == other {
+		if a == original || b == other || i == 0 {
 			return false
 		}
 		original, other = a, b
+		i--
 	}
-	dir, err := os.Open(filepath.Dir(original) + string(filepath.Separator) + ".")
+	common, err := dirs[i].open()
+	if err != nil {
+		return false
+	}
+	defer common.Close()
+	rel, err := filepath.Rel(filepath.Dir(original), owner)
+	if err != nil || !filepath.IsLocal(rel) || !sameDirectory(common, rel, project) {
+		return false
+	}
+	dir, err := common.Open(".")
 	if err != nil {
 		return false
 	}

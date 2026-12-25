@@ -41,9 +41,14 @@ func lstatSearchable(project *os.Root, rel string) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer dir.Close()
+	return lstatAt(dir, filepath.Base(rel))
+}
+
+func lstatAt(dir *os.File, name string) (os.FileInfo, error) {
 	var st unix.Stat_t
+	var err error
 	for {
-		err = unix.Fstatat(int(dir.Fd()), filepath.Base(rel), &st, unix.AT_SYMLINK_NOFOLLOW)
+		err = unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
 		if err != unix.EINTR {
 			break
 		}
@@ -51,7 +56,7 @@ func lstatSearchable(project *os.Root, rel string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &confinedFileInfo{name: filepath.Base(rel), stat: st}, nil
+	return &confinedFileInfo{name: name, stat: st}, nil
 }
 
 type confinedFileInfo struct {
