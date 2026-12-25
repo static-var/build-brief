@@ -25,6 +25,7 @@ const (
 	maxSnapshotClassEntries    = 16384
 	maxSnapshotCodegenEntries  = 16384
 	maxBundleEvidenceMembers   = 64
+	maxBundleEvidenceDirs      = 64
 	artifactTimeSkew           = time.Second
 )
 
@@ -1534,6 +1535,7 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 	}
 	var tracked map[string]struct{}
 	var members []bundleMemberSnapshot
+	var fileCount, dirCount int
 	if baseline != nil && len(baseline.members) > 0 {
 		tracked = make(map[string]struct{}, len(baseline.members))
 		for _, member := range baseline.members {
@@ -1553,7 +1555,11 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 			return nil
 		}
 		var memberPath string
-		if tracked != nil || (captureEvidence && len(members) < maxBundleEvidenceMembers) {
+		canCapture := fileCount < maxBundleEvidenceMembers
+		if entry.IsDir() {
+			canCapture = dirCount < maxBundleEvidenceDirs
+		}
+		if tracked != nil || (captureEvidence && canCapture) {
 			if rel, err := filepath.Rel(rootDir, path); err == nil {
 				rel = filepath.ToSlash(rel)
 				if _, known := tracked[rel]; tracked == nil || known {
@@ -1581,6 +1587,11 @@ func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence
 		}
 		// A directory timestamp records additions and deletions in readable siblings.
 		if memberPath != "" {
+			if entry.IsDir() {
+				dirCount++
+			} else {
+				fileCount++
+			}
 			members = append(members, bundleMemberSnapshot{
 				relPath: memberPath, modTimeUnixNano: modTime, sizeBytes: size,
 			})

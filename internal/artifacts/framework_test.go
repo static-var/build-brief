@@ -362,9 +362,20 @@ func TestPartialBaselineDetectsTrueRebuildWithoutFalsePositives(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(bigHidden, 0755) })
+	for i := range maxBundleEvidenceDirs + 10 {
+		if err := os.Mkdir(filepath.Join(project, bigKit, fmt.Sprintf("dir-%03d", i)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	bigBefore := Capture(project)
-	if got := len(bigBefore.ArtifactEntries[bigKit].bundle.members); got != maxBundleEvidenceMembers {
-		t.Fatalf("expected bounded evidence cap %d, got %d", maxBundleEvidenceMembers, got)
+	if got := len(bigBefore.ArtifactEntries[bigKit].bundle.members); got != maxBundleEvidenceMembers+maxBundleEvidenceDirs {
+		t.Errorf("unexpected number of tracked files and directories: %d", got)
+	}
+	// Directories sort first, but must not take the last tracked file's slot.
+	tracked := filepath.Join(project, bigKit, fmt.Sprintf("v-%03d.dat", maxBundleEvidenceMembers-1))
+	writeFile(t, tracked, "changed")
+	if got := FindGeneratedWithMetadata(project, started, bigBefore, nil); !containsArtifact(got.Artifacts, "XCFRAMEWORK", bigKit) {
+		t.Fatalf("missed an in-place rewrite after many directories: %+v", got)
 	}
 }
 
