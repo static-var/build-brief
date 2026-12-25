@@ -58,6 +58,31 @@ func TestRejectedUnscopedRetryKeepsEveryDiagnostic(t *testing.T) {
 	}
 }
 
+func TestRejectedFallbackReservesRoomForCheckoutChange(t *testing.T) {
+	const reason = ".: project directory changed during artifact discovery"
+	rejected := ScanMetadata{Truncated: true, ErrorCount: 1, Errors: []string{reason}}
+	for _, limit := range []string{"count", "bytes"} {
+		t.Run(limit, func(t *testing.T) {
+			details := []string{"first"}
+			if limit == "count" {
+				for len(details) < maxScanErrors {
+					details = append(details, strings.Repeat("x", len(details)))
+				}
+			} else {
+				details = append(details, strings.Repeat("x", maxScanErrorBytes-len(details[0])))
+			}
+			earlier := ScanMetadata{ErrorCount: len(details), Errors: details, HintsTruncated: true}
+			got := rejectedFallback(earlier, rejected).Metadata
+			want := strings.Join(details[:len(details)-1], "\n") + "\n" + reason
+			wantBytes := int64(len(want) - (len(details) - 1))
+			if strings.Join(got.Errors, "\n") != want || got.ErrorBytes != wantBytes || got.ErrorCount != len(details)+1 ||
+				!got.ErrorsTruncated || !got.Truncated || !got.HintsTruncated {
+				t.Fatalf("unexpected retained errors: details=%d, total=%d, bytes=%d, truncated=%v", len(got.Errors), got.ErrorCount, got.ErrorBytes, got.ErrorsTruncated)
+			}
+		})
+	}
+}
+
 func TestAssemblyFallbackUsesLinkedBuildWithoutTrustingOtherHints(t *testing.T) {
 	project := t.TempDir()
 	module := filepath.Join(project, "app")

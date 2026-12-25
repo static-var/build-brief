@@ -573,9 +573,16 @@ func (c *artifactCollector) withAvailable(result GeneratedResult, hints, project
 
 // A checkout change invalidates output counts, but earlier diagnostics
 // still describe what happened during the scan.
-func rejectedFallback(metadata ScanMetadata, retries ...ScanMetadata) GeneratedResult {
+func rejectedFallback(earlier, last ScanMetadata, retries ...ScanMetadata) GeneratedResult {
 	for _, retry := range retries {
-		metadata = MergeScanMetadata(metadata, retry)
+		earlier = MergeScanMetadata(earlier, last)
+		last = retry
+	}
+	// finishScan leaves only the checkout-change error on the rejected scan.
+	// Reserve its space first, then restore chronological order.
+	metadata := MergeScanMetadata(last, earlier)
+	if len(last.Errors) == 1 && len(metadata.Errors) > 1 {
+		metadata.Errors = append(metadata.Errors[1:], metadata.Errors[0])
 	}
 	metadata.Discovered, metadata.Reported, metadata.Skipped = 0, 0, 0
 	return GeneratedResult{Metadata: metadata}
