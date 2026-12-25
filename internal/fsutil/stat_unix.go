@@ -42,10 +42,12 @@ type confinedFileInfo struct {
 	stat unix.Stat_t
 }
 
-func (f *confinedFileInfo) Name() string       { return f.name }
-func (f *confinedFileInfo) Size() int64        { return int64(f.stat.Size) }
-func (f *confinedFileInfo) ModTime() time.Time { return time.Unix(f.stat.Mtim.Unix()) }
-func (f *confinedFileInfo) IsDir() bool        { return false }
+func (f *confinedFileInfo) Name() string { return f.name }
+func (f *confinedFileInfo) Size() int64  { return int64(f.stat.Size) }
+func (f *confinedFileInfo) ModTime() time.Time {
+	return time.Unix(int64(f.stat.Mtim.Sec), int64(f.stat.Mtim.Nsec))
+}
+func (f *confinedFileInfo) IsDir() bool { return false }
 func (f *confinedFileInfo) Sys() any {
 	copy := f.stat
 	return &copy
