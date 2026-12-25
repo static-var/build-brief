@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func pluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
+func unixPluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
 	info, err := root.Stat(".")
 	if err != nil {
 		return nil, err
