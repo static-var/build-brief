@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"build-brief/internal/fsutil"
 )
@@ -134,4 +135,30 @@ func (c *artifactCollector) sameHintFile(path string, info fs.FileInfo) bool {
 	}
 	defer hint.close()
 	return fsutil.SameFile(hint.info, info)
+}
+
+func (c *artifactCollector) canClaimResolvedHint(path string, info fs.FileInfo) bool {
+	if c.coveredHints[path] {
+		return false
+	}
+	for existing, covered := range c.coveredHints {
+		if !covered || existing == path || !strings.EqualFold(existing, path) {
+			continue
+		}
+		if len(c.scope) > 0 && !c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, existing)}) {
+			continue
+		}
+		if c.sameHintFile(existing, info) {
+			return false
+		}
+	}
+	for _, claimed := range c.claimedHints {
+		if claimed.path == path {
+			return false
+		}
+		if strings.EqualFold(claimed.path, path) && claimed.info != nil && info != nil && fsutil.SameFile(claimed.info, info) {
+			return false
+		}
+	}
+	return true
 }
