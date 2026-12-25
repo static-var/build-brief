@@ -1068,7 +1068,19 @@ func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []stri
 				collector.setCoverage(path, hints, true)
 			}
 		}
-		err := visit(path, entry)
+		pinned, err := collector.rootedEntry(path, entry)
+		if err != nil {
+			collector.addError(path, err)
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if pinned != nil {
+			defer pinned.hint.close()
+			entry = pinned
+		}
+		err = visit(path, entry)
 		if err == filepath.SkipDir && len(hints) > 0 && strings.EqualFold(filepath.Ext(path), ".framework") {
 			collector.keepOuterBundle(path, entry, hints)
 		}
@@ -1285,6 +1297,9 @@ func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string
 		Kind:            kind,
 	}
 	if entry.IsDir() {
+		if pinned, ok := entry.(*rootedArtifactEntry); ok {
+			walk = pinned.hint.walkDir
+		}
 		state = directorySnapshot(path, info.ModTime(), captureEvidence, baseline, reportError, walk)
 		state.Kind = kind
 	}
