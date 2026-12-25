@@ -28,9 +28,14 @@ func OpenRelativeBuildTarget(project *os.Root, parent, target string) (*os.Root,
 	}
 	handle := os.NewFile(uintptr(fd), target)
 	defer handle.Close()
+	return rootFromBuildHandle(project, parent+"/"+target, handle)
+}
+
+func rootFromBuildHandle(project *os.Root, rel string, handle *os.File) (*os.Root, error) {
+	fd := int(handle.Fd())
 	r, err := os.OpenRoot("/dev/fd/" + strconv.Itoa(fd))
 	if err != nil {
-		return reopenBuildTarget(project, parent+"/"+target, handle)
+		return reopenBuildTarget(project, rel, handle)
 	}
 	if err := verifyRoot(r, fd); err != nil {
 		r.Close()
