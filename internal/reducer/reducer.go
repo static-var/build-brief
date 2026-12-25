@@ -2,6 +2,7 @@ package reducer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
+	"unsafe"
 
 	"build-brief/internal/artifacts"
 	"build-brief/internal/config"
@@ -540,17 +543,16 @@ func analyzeSemanticInvocation(args []string) semanticInvocation {
 }
 
 func (invocation *semanticInvocation) observeTask(text string) {
-	taskLine, ok := strings.CutPrefix(text, "> Task :")
-	if !ok {
+	if !strings.HasPrefix(text, "> Task :") {
 		return
 	}
 	invocation.hasTaskEvents = true
-	task, status, _ := strings.Cut(taskLine, " ")
+	task, status, _ := strings.Cut(text[len("> Task "):], " ")
 	if status != "SKIPPED" && status != "NO-SOURCE" {
-		invocation.activeTasks.add(":" + task)
+		invocation.activeTasks.add(task)
 	}
 	if status == "UP-TO-DATE" || status == "FROM-CACHE" {
-		invocation.cachedTasks.add(":" + task)
+		invocation.cachedTasks.add(task)
 	}
 }
 
@@ -563,13 +565,12 @@ func Reduce(command gradle.Command, result runner.Result) (Summary, error) {
 // the reducer still receives all ordinary lines, including long compiler
 // lines up to maxReducerLineBytes.
 func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) error {
-	line := make([]byte, 0, initialLineCapacity)
+	var line []byte
 	lineBytes := int64(0)
 	truncated := false
 	for {
 		fragment, err := reader.ReadSlice('\n')
 		if len(fragment) > 0 {
-			lineBytes += int64(len(fragment))
 			content := fragment
 			terminatorBytes := 0
 			if err != bufio.ErrBufferFull && content[len(content)-1] == '\n' {
@@ -581,23 +582,38 @@ func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) e
 					terminatorBytes++
 				}
 			}
-			if !truncated {
-				remaining := maxReducerLineBytes - len(line)
-				if len(content) > remaining {
-					line = append(line, content[:remaining]...)
-					truncated = true
-				} else {
-					line = append(line, content...)
-				}
-			}
-			if err != bufio.ErrBufferFull {
-				contentBytes := lineBytes - int64(terminatorBytes)
-				if visitErr := visit(line, truncated, contentBytes-int64(len(line))); visitErr != nil {
+			if lineBytes == 0 && err != bufio.ErrBufferFull {
+				// Fast path: full line already sits in bufio.Reader's buffer.
+				if len(content) > maxReducerLineBytes {
+					if visitErr := visit(content[:maxReducerLineBytes], true, int64(len(content)-maxReducerLineBytes)); visitErr != nil {
+						return visitErr
+					}
+				} else if visitErr := visit(content, false, 0); visitErr != nil {
 					return visitErr
 				}
-				line = line[:0]
-				lineBytes = 0
-				truncated = false
+			} else {
+				lineBytes += int64(len(fragment))
+				if !truncated {
+					if line == nil {
+						line = make([]byte, 0, initialLineCapacity)
+					}
+					remaining := maxReducerLineBytes - len(line)
+					if len(content) > remaining {
+						line = append(line, content[:remaining]...)
+						truncated = true
+					} else {
+						line = append(line, content...)
+					}
+				}
+				if err != bufio.ErrBufferFull {
+					contentBytes := lineBytes - int64(terminatorBytes)
+					if visitErr := visit(line, truncated, contentBytes-int64(len(line))); visitErr != nil {
+						return visitErr
+					}
+					line = line[:0]
+					lineBytes = 0
+					truncated = false
+				}
 			}
 		}
 
@@ -686,6 +702,8 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 	defer file.Close()
 
 	reader := bufio.NewReaderSize(file, logReadBufferSize)
+	lowerBuf := make([]byte, 0, 512)
+	collectDiagnostics := !summary.Success
 	captureContextRemaining := 0
 	captureCompilerRemaining := 0
 	captureBuildScanURLRemaining := 0
@@ -697,21 +715,29 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 			rawInput.TruncatedBytes += truncatedBytes
 		}
 		summary.TotalLines++
-		text := normalizeLine(strings.TrimRight(string(rawLine), "\r\n"))
+		text := normalizeLineBytes(rawLine)
 		if text == "" {
 			return nil
 		}
-		lower := strings.ToLower(text)
-		diagnosticEvidence.collect(text, lower)
+		var lower string
+		lower, lowerBuf = toLowerScratch(text, lowerBuf)
+		if collectDiagnostics {
+			diagnosticEvidence.collect(text, lower)
+		}
 		invocation.observeTask(text)
 
+		hasFailedTask := false
+		hasFailedTest := false
 		if task, ok := failedTask(text); ok {
+			hasFailedTask = true
 			failedTasks.add(task)
 		} else if test, ok := failedTest(text); ok {
+			hasFailedTest = true
 			failedTests.add(test)
 		}
 
-		if isWarningLine(lower) {
+		isWarning := isWarningLine(lower)
+		if isWarning {
 			summary.WarningCount++
 			warnings.add(text)
 		}
@@ -724,7 +750,8 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 			reportLines.add(text)
 		}
 
-		if isImportantLine(text) {
+		compilerContext := opensCompilerContext(text)
+		if hasFailedTask || hasFailedTest || compilerContext || isImportantHeaderLine(text) {
 			important.add(text)
 		}
 
@@ -782,12 +809,12 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 
 		if opensContextCapture(text) {
 			captureContextRemaining = contextCaptureLines
-		} else if captureContextRemaining > 0 && shouldCaptureContextLine(text, lower) {
+		} else if captureContextRemaining > 0 && !isWarning {
 			important.add(text)
 			captureContextRemaining--
 		}
 
-		if opensCompilerContext(text) {
+		if compilerContext {
 			captureCompilerRemaining = compilerCaptureLines
 		} else if captureCompilerRemaining > 0 && shouldCaptureCompilerContextLine(text) {
 			important.add(text)
@@ -1559,6 +1586,10 @@ func isImportantLine(text string) bool {
 	if _, ok := failedTest(text); ok {
 		return true
 	}
+	return isImportantHeaderLine(text) || opensCompilerContext(text)
+}
+
+func isImportantHeaderLine(text string) bool {
 	switch {
 	case strings.HasPrefix(text, "FAILURE:"):
 		return true
@@ -1572,11 +1603,54 @@ func isImportantLine(text string) bool {
 		return true
 	case strings.HasPrefix(text, "BUILD FAILED"):
 		return true
-	case opensCompilerContext(text):
-		return true
 	default:
 		return false
 	}
+}
+
+// normalizeLineBytes borrows raw when no ANSI escapes are present. Callers
+// must clone any string that outlives the current readLogLines callback.
+func normalizeLineBytes(raw []byte) string {
+	if bytes.IndexByte(raw, '\x1b') >= 0 {
+		return normalizeLine(strings.TrimRight(string(raw), "\r\n"))
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(trimmed), len(trimmed))
+}
+
+// toLowerScratch lowercases pure ASCII strings into buf without allocating.
+// Any non-ASCII byte falls back to strings.ToLower.
+func toLowerScratch(text string, buf []byte) (string, []byte) {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c >= utf8.RuneSelf {
+			return strings.ToLower(text), buf
+		}
+		if c >= 'A' && c <= 'Z' {
+			if cap(buf) < len(text) {
+				buf = make([]byte, len(text))
+			} else {
+				buf = buf[:len(text)]
+			}
+			copy(buf[:i], text[:i])
+			buf[i] = c + ('a' - 'A')
+			for j := i + 1; j < len(text); j++ {
+				d := text[j]
+				if d >= utf8.RuneSelf {
+					return strings.ToLower(text), buf
+				}
+				if d >= 'A' && d <= 'Z' {
+					d += 'a' - 'A'
+				}
+				buf[j] = d
+			}
+			return unsafe.String(unsafe.SliceData(buf), len(buf)), buf
+		}
+	}
+	return text, buf
 }
 
 func opensContextCapture(text string) bool {
