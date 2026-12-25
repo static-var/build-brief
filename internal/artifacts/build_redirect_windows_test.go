@@ -91,7 +91,7 @@ func TestAliasWalkOpensLocalDrive(t *testing.T) {
 	defer root.Close()
 	c.hintRoot = root
 	from := buildParents{{root: root, rel: "."}}
-	dir, err := c.walkBuildPath(project, from)
+	dir, err := c.walkBuildPath(project, from, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,4 +132,25 @@ func TestAbsoluteBuildThroughJunction(t *testing.T) {
 			t.Fatalf("fixture path through junction = %q, want %q", got, want)
 		}
 	})
+}
+
+func TestRelativeBuildWithForwardSlashes(t *testing.T) {
+	base := localAliasTempDir(t)
+	project := filepath.Join(base, "checkout")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(base, "shared")
+	writeFile(t, filepath.Join(output, "libs", "app.jar"), "original")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	link, err := c.openBuildLink("build", "../shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.close()
+	if !matchesRoot(link.root, output) {
+		t.Fatal("relative build did not reach the sibling directory")
+	}
 }

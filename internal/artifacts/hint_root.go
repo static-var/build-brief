@@ -55,15 +55,15 @@ func (c *artifactCollector) bindBuildLink(buildDir string) (func(), bool) {
 	if err != nil || !filepath.IsLocal(rel) {
 		return nil, false
 	}
-	target, err := c.hintRoot.Readlink(rel)
-	if err != nil {
+	entry, err := c.hintRoot.Lstat(rel)
+	if err != nil || !isBuildRedirect(entry) {
 		if errors.Is(err, fs.ErrPermission) {
 			c.addError(buildDir, fs.ErrPermission)
 			return nil, false
 		}
 		return nil, true
 	}
-	link, err := c.openBuildLink(rel, target)
+	link, err := c.readBuildLink(rel)
 	if err != nil {
 		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
 			c.addError(buildDir, errors.New("could not verify linked build directory"))
@@ -131,10 +131,24 @@ func buildSuffix(root *os.Root, target string, names ...string) (string, bool) {
 	return "", false
 }
 
-// Resolve the link text once. The build link itself can change mid-scan.
-func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot, error) {
+func (c *artifactCollector) readBuildLink(rel string) (*linkedBuildRoot, error) {
+	parents, err := c.buildLinkParents(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer parents.close()
+	_, target, err := parents[len(parents)-1].lookup(filepath.Base(rel))
+	if err != nil {
+		return nil, err
+	}
+	if target == "" {
+		return nil, fs.ErrPermission
+	}
+	return c.resolveBuildLink(rel, target, parents)
+}
+
+func (c *artifactCollector) resolveBuildLink(rel, target string, parents buildParents) (*linkedBuildRoot, error) {
 	project := c.hintRoot
-	parent := filepath.Dir(rel)
 	sep := string(filepath.Separator)
 	var dir *os.Root
 	var err error
@@ -147,12 +161,15 @@ func (c *artifactCollector) openBuildLink(rel, target string) (*linkedBuildRoot,
 			dir, err = c.openAbsoluteBuild(target)
 		}
 	} else {
-		local := parent + sep + target
-		dir, err = project.OpenRoot(local + sep + ".")
-		if err != nil {
-			dir, err = c.walkBuildPath(local, nil)
+		target = filepath.FromSlash(target)
+		parent := parents[len(parents)-1]
+		if parent.rel == "." {
+			dir, err = parent.root.OpenRoot(target + sep + ".")
 		}
-		target = project.Name() + sep + local
+		if dir == nil {
+			dir, err = c.walkBuildPath(target, parents, false)
+		}
+		target = filepath.Join(project.Name(), filepath.Dir(rel)) + sep + target
 	}
 	if err != nil {
 		return nil, err
