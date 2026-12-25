@@ -279,8 +279,9 @@ func TestPermissionFallbackConfinesDiscoveryAndReadsToCheckout(t *testing.T) {
 		root := &checkoutRoot{}
 		defer root.close()
 		sel := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
-		candidates := 0
-		walkSearchableBuildResults(project, buildLink, time.Now().Add(-time.Minute), true, nil, nil, &candidates, &sel, root)
+		root.project = openTestProject(t, project)
+		w := junitWalk{projectDir: project, threshold: time.Now().Add(-time.Minute), freshOnly: true, selection: &sel, roots: root}
+		w.results(buildLink)
 		if len(sel.files) != 0 {
 			t.Fatalf("expected symlinked build dir outside checkout to yield no files, got %+v", sel)
 		}
@@ -396,7 +397,8 @@ func TestKeepOnlySelectedJUnitRoots(t *testing.T) {
 	roots := &checkoutRoot{}
 	defer roots.close()
 	var selection junitReportSelection
-	candidates := 0
+	roots.project = openTestProject(t, project)
+	w := junitWalk{projectDir: project, selection: &selection, roots: roots}
 	for i := range 12 {
 		build := filepath.Join(project, fmt.Sprint(i), "build")
 		dir := filepath.Join(build, "test-results", "test")
@@ -406,9 +408,18 @@ func TestKeepOnlySelectedJUnitRoots(t *testing.T) {
 		if i == 3 {
 			writeGeneratedFile(t, filepath.Join(dir, "TEST-Selected.xml"), "<testsuite/>")
 		}
-		walkSearchableBuildResults(project, build, time.Time{}, false, nil, nil, &candidates, &selection, roots)
+		w.results(build)
 	}
 	if len(roots.roots) != 1 || len(selection.files) != 1 {
 		t.Fatalf("kept %d roots for %d reports, want one of each", len(roots.roots), len(selection.files))
 	}
+}
+
+func openTestProject(t *testing.T, project string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
 }

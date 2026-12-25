@@ -1107,7 +1107,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	passedCount := 0
 	failedCount := 0
 	for _, path := range selection.files {
-		content, truncated, err := readJUnitReport(path, selection.rootedFiles[path])
+		content, truncated, err := readJUnitReport(selection.rootedFiles[path])
 		if err != nil {
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
@@ -1168,8 +1168,8 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 }
 
-func readJUnitReport(path string, rooted rootedReport) ([]byte, bool, error) {
-	file, err := openJUnitReport(path, rooted)
+func readJUnitReport(rooted rootedReport) ([]byte, bool, error) {
+	file, err := rooted.root.OpenFile(rooted.rel, os.O_RDONLY|reportNonblock, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1265,26 +1265,15 @@ func addEnrichmentWarning(summary *Summary, warnings *boundedStringCollector, me
 	}
 }
 
-func (selection *junitReportSelection) add(path string) {
-	selection.discovered++
-	if len(selection.files) < maxJUnitReportFiles {
-		selection.files = append(selection.files, path)
-	} else {
-		selection.truncated = true
-	}
-}
-
 func (selection *junitReportSelection) addRooted(path string, rooted rootedReport, roots *checkoutRoot) {
 	selection.discovered++
 	if len(selection.files) < maxJUnitReportFiles {
 		selection.files = append(selection.files, path)
-		if rooted.root != nil {
-			if selection.rootedFiles == nil {
-				selection.rootedFiles = make(map[string]rootedReport)
-			}
-			selection.rootedFiles[path] = rooted
-			roots.track(rooted.root)
+		if selection.rootedFiles == nil {
+			selection.rootedFiles = make(map[string]rootedReport)
 		}
+		selection.rootedFiles[path] = rooted
+		roots.track(rooted.root)
 	} else {
 		selection.truncated = true
 	}
@@ -1303,10 +1292,18 @@ func findJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool
 
 func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, selectors []string, matchesScope func(string) bool, onStale func(string, rootedReport), root *checkoutRoot) junitReportSelection {
 	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
-	threshold := startedAt.Add(-junitTimeSkew)
-	candidates := 0
+	info, err := os.Lstat(projectDir)
+	if err != nil || !info.IsDir() {
+		return selection
+	}
+	root.project, err = os.OpenRoot(projectDir)
+	if err != nil {
+		addSelectionError(&selection, projectDir, projectDir, err)
+		return selection
+	}
+	w := junitWalk{projectDir: projectDir, threshold: startedAt.Add(-junitTimeSkew), freshOnly: freshOnly, matchesScope: matchesScope, onStale: onStale, selection: &selection, roots: root}
 	if matchesScope == nil || !canPruneJUnitBuildDirs(selectors) {
-		walkJUnitReportTree(projectDir, projectDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection, root)
+		w.walk(projectDir, root.project)
 		return selection
 	}
 	walkJUnitTestResultsDirs(projectDir, func(testResultsDir string, err error) bool {
@@ -1316,7 +1313,7 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 			}
 			return true
 		}
-		return walkJUnitReportTree(projectDir, testResultsDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection, root)
+		return w.results(filepath.Dir(testResultsDir))
 	})
 	return selection
 }

@@ -20,10 +20,14 @@ type rootedReport struct {
 }
 
 type checkoutRoot struct {
-	roots map[*os.Root]bool
+	project *os.Root
+	roots   map[*os.Root]bool
 }
 
 func (c *checkoutRoot) track(r *os.Root) {
+	if r == c.project {
+		return
+	}
 	if c.roots == nil {
 		c.roots = make(map[*os.Root]bool)
 	}
@@ -31,6 +35,10 @@ func (c *checkoutRoot) track(r *os.Root) {
 }
 
 func (c *checkoutRoot) close() {
+	if c.project != nil {
+		_ = c.project.Close()
+		c.project = nil
+	}
 	for r := range c.roots {
 		_ = r.Close()
 	}
@@ -44,103 +52,87 @@ type junitDirEvent struct {
 
 const junitStreamChannelCap = 16
 
-func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string, rootedReport), candidates *int, selection *junitReportSelection, root *checkoutRoot) bool {
-	stopped := false
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if isJUnitScanErrorPath(projectDir, path) {
-				addSelectionError(selection, projectDir, path, walkErr)
-			}
-			if path != projectDir && entry != nil && entry.IsDir() && entry.Name() == "build" && errors.Is(walkErr, fs.ErrPermission) {
-				// A searchable directory can expose test-results without allowing a listing.
-				if !walkSearchableBuildResults(projectDir, path, threshold, freshOnly, matchesScope, onStale, candidates, selection, root) {
-					stopped = true
-					return fs.SkipAll
-				}
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if isJUnitReportPath(projectDir, path, entry.Name()) {
-			if matchesScope != nil && !matchesScope(path) {
-				return nil
-			}
-			*candidates++
-			if *candidates > maxJUnitWalkEntries {
-				selection.walkTruncated = true
-				stopped = true
-				return fs.SkipAll
-			}
-			if freshOnly {
-				var (
-					info fs.FileInfo
-					err  error
-				)
-				if entry.Type()&fs.ModeSymlink != 0 {
-					// readJUnitReport uses os.Open, which follows symlinks. Stat gives
-					// freshness the same target metadata and surfaces broken links.
-					info, err = os.Stat(path)
-				} else {
-					info, err = entry.Info()
-				}
-				if err != nil {
-					addSelectionError(selection, projectDir, path, err)
-					return nil
-				}
-				if info.ModTime().Before(threshold) {
-					if onStale != nil && selection.discovered == 0 {
-						onStale(path, rootedReport{})
-					}
-					return nil
-				}
-			}
-			selection.add(path)
-			return nil
-		}
-		if path != projectDir && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-	return !stopped
-}
-
-// walkSearchableBuildResults probes build/test-results and walks discovered
-// reports strictly within a symlink-free os.Root pinned to test-results so
-// concurrent symlink swaps cannot redirect discovery or report reads outside
-// projectDir.
-func walkSearchableBuildResults(projectDir, buildPath string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string, rootedReport), candidates *int, selection *junitReportSelection, root *checkoutRoot) bool {
-	resultsPath := filepath.Join(buildPath, "test-results")
-	trRoot, err := openConfinedResultsRoot(projectDir, buildPath)
+// A report link may point outside test-results, but its target must stay inside
+// the checkout. Resolve it once so selection and reading use the same name.
+func (c *checkoutRoot) resolveReport(projectDir, path string, report rootedReport) (rootedReport, error) {
+	target, err := report.root.Readlink(report.rel)
 	if err != nil {
-		addSelectionError(selection, projectDir, resultsPath, err)
-		return true
+		return rootedReport{}, err
 	}
-	if trRoot == nil {
-		return true
-	}
-	defer func() {
-		if !root.roots[trRoot] {
-			_ = trRoot.Close()
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	} else {
+		projectDir, err = filepath.Abs(projectDir)
+		if err != nil {
+			return rootedReport{}, err
 		}
-	}()
-	return walkRootedJUnitReportTree(projectDir, resultsPath, threshold, freshOnly, matchesScope, onStale, candidates, selection, root, trRoot)
+	}
+	rel, err := filepath.Rel(projectDir, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return rootedReport{}, fs.ErrPermission
+	}
+	if _, err := c.project.Stat(rel); errors.Is(err, fs.ErrPermission) {
+		// os.Root cannot traverse a directory with search permission only.
+		dir, err := openConfinedDirectory(c.project, filepath.Dir(rel))
+		if err != nil {
+			return rootedReport{}, err
+		}
+		if dir == nil {
+			return rootedReport{}, fs.ErrNotExist
+		}
+		return rootedReport{root: dir, rel: filepath.Base(rel)}, nil
+	} else if err != nil {
+		return rootedReport{}, err
+	}
+	return rootedReport{root: c.project, rel: rel}, nil
 }
 
-func walkRootedJUnitReportTree(projectDir, resultsPath string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string, rootedReport), candidates *int, selection *junitReportSelection, root *checkoutRoot, r *os.Root) bool {
-	stopped := false
-	_ = fs.WalkDir(r.FS(), ".", func(relPath string, entry fs.DirEntry, walkErr error) error {
-		nativeRel := filepath.FromSlash(relPath)
-		fullPath := resultsPath
-		if relPath != "." {
-			fullPath = filepath.Join(resultsPath, nativeRel)
+type junitWalk struct {
+	projectDir   string
+	threshold    time.Time
+	freshOnly    bool
+	matchesScope func(string) bool
+	onStale      func(string, rootedReport)
+	candidates   int
+	selection    *junitReportSelection
+	roots        *checkoutRoot
+}
+
+func (w *junitWalk) results(buildPath string) bool {
+	resultsPath := filepath.Join(buildPath, "test-results")
+	rel, err := filepath.Rel(w.projectDir, resultsPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return true
+	}
+	r, err := openConfinedDirectory(w.roots.project, rel)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			addSelectionError(w.selection, w.projectDir, resultsPath, err)
 		}
+		return true
+	}
+	if r == nil {
+		return true
+	}
+	defer w.roots.closeUnused(r)
+	return w.walk(resultsPath, r)
+}
+
+func (c *checkoutRoot) closeUnused(r *os.Root) {
+	if r != c.project && !c.roots[r] {
+		_ = r.Close()
+	}
+}
+
+func (w *junitWalk) walk(base string, r *os.Root) bool {
+	stopped := false
+	visit := func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if isJUnitScanErrorPath(projectDir, fullPath) {
-				addSelectionError(selection, projectDir, fullPath, walkErr)
+			if isJUnitScanErrorPath(w.projectDir, path) {
+				addSelectionError(w.selection, w.projectDir, path, walkErr)
 			}
-			if relPath != "." && entry != nil && entry.IsDir() && entry.Name() == "build" && errors.Is(walkErr, fs.ErrPermission) {
-				if !walkSearchableBuildResults(projectDir, fullPath, threshold, freshOnly, matchesScope, onStale, candidates, selection, root) {
+			if path != base && entry != nil && entry.IsDir() && entry.Name() == "build" && errors.Is(walkErr, fs.ErrPermission) {
+				if !w.results(path) {
 					stopped = true
 					return fs.SkipAll
 				}
@@ -148,46 +140,65 @@ func walkRootedJUnitReportTree(projectDir, resultsPath string, threshold time.Ti
 			}
 			return nil
 		}
-		if relPath != "." && isJUnitReportPath(projectDir, fullPath, entry.Name()) {
-			if matchesScope != nil && !matchesScope(fullPath) {
+		if path != base && isJUnitReportPath(w.projectDir, path, entry.Name()) {
+			if w.matchesScope != nil && !w.matchesScope(path) {
 				return nil
 			}
-			*candidates++
-			if *candidates > maxJUnitWalkEntries {
-				selection.walkTruncated = true
+			w.candidates++
+			if w.candidates > maxJUnitWalkEntries {
+				w.selection.walkTruncated = true
 				stopped = true
 				return fs.SkipAll
 			}
-			if freshOnly {
-				var (
-					info fs.FileInfo
-					err  error
-				)
-				if entry.Type()&fs.ModeSymlink != 0 {
-					info, err = r.Stat(nativeRel)
-				} else {
-					info, err = entry.Info()
-				}
-				if err != nil {
-					addSelectionError(selection, projectDir, fullPath, err)
-					return nil
-				}
-				if info.ModTime().Before(threshold) {
-					if onStale != nil && selection.discovered == 0 {
-						onStale(fullPath, rootedReport{root: r, rel: nativeRel})
-					}
-					return nil
-				}
+			if err := w.consider(base, path, r, entry); err != nil {
+				addSelectionError(w.selection, w.projectDir, path, err)
 			}
-			selection.addRooted(fullPath, rootedReport{root: r, rel: nativeRel}, root)
 			return nil
 		}
-		if relPath != "." && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
+		if path != base && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
 			return fs.SkipDir
 		}
 		return nil
-	})
+	}
+	if r == w.roots.project {
+		_ = filepath.WalkDir(base, visit)
+	} else {
+		_ = fs.WalkDir(r.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
+			return visit(filepath.Join(base, filepath.FromSlash(rel)), entry, err)
+		})
+	}
 	return !stopped
+}
+
+func (w *junitWalk) consider(base, path string, r *os.Root, entry fs.DirEntry) error {
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return err
+	}
+	report := rootedReport{root: r, rel: rel}
+	if entry.Type()&fs.ModeSymlink != 0 {
+		report, err = w.roots.resolveReport(w.projectDir, path, report)
+		if err != nil {
+			return err
+		}
+		if report.root != r {
+			defer w.roots.closeUnused(report.root)
+		}
+	}
+	if w.freshOnly {
+		info, err := report.root.Stat(report.rel)
+		if err != nil {
+			return err
+		}
+		if info.ModTime().Before(w.threshold) {
+			if w.onStale != nil && w.selection.discovered == 0 {
+				w.onStale(path, report)
+			}
+			return nil
+		}
+	}
+	w.selection.addRooted(path, report, w.roots)
+	return nil
 }
 
 func readDirUnsorted(path string) ([]fs.DirEntry, error) {
@@ -403,12 +414,4 @@ func walkJUnitContainer(dirPath string, namedBuild, allowParallel bool, visit fu
 	stop()
 	wg.Wait()
 	return !stopped
-}
-
-func openJUnitReport(path string, rooted rootedReport) (*os.File, error) {
-	const flags = os.O_RDONLY | reportNonblock
-	if rooted.root != nil {
-		return rooted.root.OpenFile(rooted.rel, flags, 0)
-	}
-	return os.OpenFile(path, flags, 0)
 }

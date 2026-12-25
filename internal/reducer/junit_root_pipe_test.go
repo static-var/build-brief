@@ -24,7 +24,7 @@ func TestRootedJUnitReportRejectsPipe(t *testing.T) {
 	defer root.Close()
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := readJUnitReport(path, rootedReport{root: root, rel: name})
+		_, _, err := readJUnitReport(rootedReport{root: root, rel: name})
 		done <- err
 	}()
 	select {
