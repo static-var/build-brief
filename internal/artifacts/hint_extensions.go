@@ -1,5 +1,7 @@
 package artifacts
 
+import "strings"
+
 var hintExtensionsByFirstByte = buildHintExtensionIndex(hintExtensions)
 
 func buildHintExtensionIndex(extensions []string) [256][]string {
@@ -8,10 +10,8 @@ func buildHintExtensionIndex(extensions []string) [256][]string {
 		if len(ext) < 2 {
 			continue
 		}
+		ext = strings.ToLower(ext)
 		first := ext[1]
-		if first >= 'A' && first <= 'Z' {
-			first += 'a' - 'A'
-		}
 		index[first] = append(index[first], ext)
 	}
 	return index
