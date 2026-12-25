@@ -44,31 +44,35 @@ type linkedBuildRoot struct {
 
 // A standard build directory can point to a separate output volume.
 // Only the ordinary scanner can use that link, never a log hint.
-func (c *artifactCollector) bindBuildLink(buildDir string) func() {
+func (c *artifactCollector) bindBuildLink(buildDir string) (func(), bool) {
 	if c.hintRoot == nil || filepath.Base(buildDir) != "build" {
-		return nil
+		return nil, true
 	}
 	rel, err := filepath.Rel(c.projectDir, buildDir)
 	if err != nil || !filepath.IsLocal(rel) {
-		return nil
+		return nil, false
 	}
 	target, err := c.hintRoot.Readlink(rel)
 	if err != nil {
-		return nil
+		if errors.Is(err, fs.ErrPermission) {
+			c.addError(buildDir, fs.ErrPermission)
+			return nil, false
+		}
+		return nil, true
 	}
 	link, err := openBuildLink(c.hintRoot, rel, target)
 	if err != nil {
 		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
 			c.addError(buildDir, errors.New("could not verify linked build directory"))
 		}
-		return nil
+		return nil, false
 	}
 	link.dir = buildDir
 	c.linkedBuild = link
 	return func() {
 		c.linkedBuild = nil
 		_ = link.root.Close()
-	}
+	}, true
 }
 
 // Resolve the link text once. The build link itself can change mid-scan.

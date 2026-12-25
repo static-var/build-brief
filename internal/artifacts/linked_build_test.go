@@ -218,7 +218,7 @@ func TestBoundBuildTargetSurvivesLinkChange(t *testing.T) {
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
-	closeLink := c.bindBuildLink(build)
+	closeLink, _ := c.bindBuildLink(build)
 	if closeLink == nil {
 		t.Fatal("build link was not bound")
 	}

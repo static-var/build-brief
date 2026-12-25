@@ -588,7 +588,7 @@ func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 	classCount := 0
 	codegenCount := 0
 
-	walkBuildDirs(projectDir, func(path string, err error) {
+	collector.walkBuildDirs(func(path string, err error) {
 		if err != nil {
 			collector.addError(path, err)
 			return
@@ -996,7 +996,11 @@ func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *s
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
-	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
 		defer closeLink()
 	}
 	for _, root := range artifactRoots {
@@ -1015,7 +1019,11 @@ func (c *artifactCollector) countBuildOutputs(buildDir string, threshold time.Ti
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
-	if closeLink := collector.bindBuildLink(buildDir); closeLink != nil {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
 		defer closeLink()
 	}
 	for _, root := range artifactRoots {
@@ -1143,7 +1151,7 @@ func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hint
 }
 
 func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
-	walkArtifactRoot(rootDir, collector, hints, func(path string, entry fs.DirEntry) error {
+	collector.walkGeneratedRoot(rootDir, hints, func(path string, entry fs.DirEntry) error {
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
