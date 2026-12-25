@@ -1071,6 +1071,7 @@ type junitReportSelection struct {
 	mixed           bool
 	reused          bool
 	files           []string
+	rootedFiles     map[string]rootedReport
 	discovered      int
 	errors          []string
 	errorCount      int
@@ -1084,7 +1085,9 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	if !summary.Success && !shouldReadJUnitReportsOnFailure(summary) {
 		return
 	}
-	selection := selectJUnitReportFiles(projectDir, result.StartTime, summary.Success && shouldFallbackToAvailableJUnitReports(invocation), invocation)
+	root := &checkoutRoot{}
+	defer root.close()
+	selection := selectJUnitReportFilesWithRoot(projectDir, result.StartTime, summary.Success && shouldFallbackToAvailableJUnitReports(invocation), invocation, root)
 	metadata := &JUnitScanMetadata{
 		Discovered:         selection.discovered,
 		Errors:             append([]string(nil), selection.errors...),
@@ -1104,7 +1107,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	passedCount := 0
 	failedCount := 0
 	for _, path := range selection.files {
-		content, truncated, err := readJUnitReport(path)
+		content, truncated, err := readJUnitReport(path, selection.rootedFiles[path])
 		if err != nil {
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
@@ -1165,8 +1168,16 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 }
 
-func readJUnitReport(path string) ([]byte, bool, error) {
-	file, err := os.Open(path)
+func readJUnitReport(path string, rooted rootedReport) ([]byte, bool, error) {
+	var (
+		file *os.File
+		err  error
+	)
+	if rooted.root != nil {
+		file, err = rooted.root.Open(rooted.rel)
+	} else {
+		file, err = os.Open(path)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -1264,21 +1275,38 @@ func (selection *junitReportSelection) add(path string) {
 	}
 }
 
+func (selection *junitReportSelection) addRooted(path string, rooted rootedReport) {
+	selection.discovered++
+	if len(selection.files) < maxJUnitReportFiles {
+		selection.files = append(selection.files, path)
+		if rooted.root != nil {
+			if selection.rootedFiles == nil {
+				selection.rootedFiles = make(map[string]rootedReport)
+			}
+			selection.rootedFiles[path] = rooted
+		}
+	} else {
+		selection.truncated = true
+	}
+}
+
 // findJUnitReportFiles evaluates freshness while walking, before applying the
 // report cap. Thus stale reports neither consume report capacity nor create
 // incomplete-scan metadata. Its candidate-work bound applies only to paths
 // that could be JUnit reports, so unrelated project entries cannot hide later
 // module reports.
 func findJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool) junitReportSelection {
-	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil, nil, nil)
+	root := &checkoutRoot{}
+	defer root.close()
+	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil, nil, nil, root)
 }
 
-func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, selectors []string, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
+func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, selectors []string, matchesScope func(string) bool, onStale func(string, rootedReport), root *checkoutRoot) junitReportSelection {
 	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
 	threshold := startedAt.Add(-junitTimeSkew)
 	candidates := 0
 	if matchesScope == nil || !canPruneJUnitBuildDirs(selectors) {
-		walkJUnitReportTree(projectDir, projectDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection)
+		walkJUnitReportTree(projectDir, projectDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection, root)
 		return selection
 	}
 	walkJUnitTestResultsDirs(projectDir, func(testResultsDir string, err error) bool {
@@ -1288,17 +1316,23 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 			}
 			return true
 		}
-		return walkJUnitReportTree(projectDir, testResultsDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection)
+		return walkJUnitReportTree(projectDir, testResultsDir, threshold, freshOnly, matchesScope, onStale, &candidates, &selection, root)
 	})
 	return selection
 }
 
 func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallback bool, invocation semanticInvocation) junitReportSelection {
+	root := &checkoutRoot{}
+	defer root.close()
+	return selectJUnitReportFilesWithRoot(projectDir, startedAt, allowFallback, invocation, root)
+}
+
+func selectJUnitReportFilesWithRoot(projectDir string, startedAt time.Time, allowFallback bool, invocation semanticInvocation, root *checkoutRoot) junitReportSelection {
 	if startedAt.IsZero() {
 		if !allowFallback {
 			return junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
 		}
-		return findReusedJUnitReportFiles(projectDir, startedAt, invocation)
+		return findReusedJUnitReportFilesWithRoot(projectDir, startedAt, invocation, root)
 	}
 
 	var selectors []string
@@ -1310,16 +1344,16 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 	// Cached tasks are a subset of active tasks. Keep a bounded fallback
 	// during the fresh scan, and discard it on any fresh result or scan error.
 	reusedReports := junitReportSelection{reused: true}
-	var onStale func(string)
+	var onStale func(string, rootedReport)
 	if allowFallback {
 		matches := reusedJUnitScope(projectDir, invocation)
-		onStale = func(path string) {
+		onStale = func(path string, rooted rootedReport) {
 			if matches(path) {
-				reusedReports.add(path)
+				reusedReports.addRooted(path, rooted)
 			}
 		}
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, selectors, matchesScope, onStale)
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, selectors, matchesScope, onStale, root)
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1355,11 +1389,17 @@ func reusedJUnitScope(projectDir string, invocation semanticInvocation) func(str
 }
 
 func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
+	root := &checkoutRoot{}
+	defer root.close()
+	return findReusedJUnitReportFilesWithRoot(projectDir, startedAt, invocation, root)
+}
+
+func findReusedJUnitReportFilesWithRoot(projectDir string, startedAt time.Time, invocation semanticInvocation, root *checkoutRoot) junitReportSelection {
 	selectors := invocation.TaskSelectors
 	if invocation.hasTaskEvents {
 		selectors = invocation.cachedTasks.values
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, selectors, reusedJUnitScope(projectDir, invocation), nil)
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, selectors, reusedJUnitScope(projectDir, invocation), nil, root)
 	selection.reused = true
 	if invocation.hasTaskEvents && invocation.cachedTasks.truncated {
 		selection.truncated = true

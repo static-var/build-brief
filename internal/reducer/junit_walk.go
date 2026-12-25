@@ -1,6 +1,7 @@
 package reducer
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,28 @@ import (
 	"build-brief/internal/artifacts"
 )
 
+type rootedReport struct {
+	root *os.Root
+	rel  string
+}
+
+type checkoutRoot struct {
+	roots []*os.Root
+}
+
+func (c *checkoutRoot) track(r *os.Root) {
+	if r != nil {
+		c.roots = append(c.roots, r)
+	}
+}
+
+func (c *checkoutRoot) close() {
+	for _, r := range c.roots {
+		_ = r.Close()
+	}
+	c.roots = nil
+}
+
 type junitDirEvent struct {
 	path string
 	err  error
@@ -20,27 +43,20 @@ type junitDirEvent struct {
 
 const junitStreamChannelCap = 16
 
-func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string), candidates *int, selection *junitReportSelection) bool {
+func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string, rootedReport), candidates *int, selection *junitReportSelection, root *checkoutRoot) bool {
 	stopped := false
 	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			if path != projectDir && entry != nil && entry.IsDir() && entry.Name() == "build" && os.IsPermission(walkErr) {
+			if isJUnitScanErrorPath(projectDir, path) {
+				addSelectionError(selection, projectDir, path, walkErr)
+			}
+			if path != projectDir && entry != nil && entry.IsDir() && entry.Name() == "build" && errors.Is(walkErr, fs.ErrPermission) {
 				// A searchable directory can expose test-results without allowing a listing.
-				ok := visitJUnitResults(path, func(results string, err error) bool {
-					if err != nil {
-						addSelectionError(selection, projectDir, results, err)
-						return true
-					}
-					return walkJUnitReportTree(projectDir, results, threshold, freshOnly, matchesScope, onStale, candidates, selection)
-				})
-				if !ok {
+				if !walkSearchableBuildResults(projectDir, path, threshold, freshOnly, matchesScope, onStale, candidates, selection, root) {
 					stopped = true
 					return fs.SkipAll
 				}
 				return filepath.SkipDir
-			}
-			if isJUnitScanErrorPath(projectDir, path) {
-				addSelectionError(selection, projectDir, path, walkErr)
 			}
 			return nil
 		}
@@ -72,7 +88,7 @@ func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshO
 				}
 				if info.ModTime().Before(threshold) {
 					if onStale != nil && selection.discovered == 0 {
-						onStale(path)
+						onStale(path, rootedReport{})
 					}
 					return nil
 				}
@@ -82,6 +98,87 @@ func walkJUnitReportTree(projectDir, rootDir string, threshold time.Time, freshO
 		}
 		if path != projectDir && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
 			return filepath.SkipDir
+		}
+		return nil
+	})
+	return !stopped
+}
+
+// walkSearchableBuildResults probes build/test-results and walks discovered
+// reports strictly within a symlink-free os.Root pinned to test-results so
+// concurrent symlink swaps cannot redirect discovery or report reads outside
+// projectDir.
+func walkSearchableBuildResults(projectDir, buildPath string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string, rootedReport), candidates *int, selection *junitReportSelection, root *checkoutRoot) bool {
+	resultsPath := filepath.Join(buildPath, "test-results")
+	trRoot, err := openConfinedResultsRoot(projectDir, buildPath)
+	if err != nil {
+		addSelectionError(selection, projectDir, resultsPath, err)
+		return true
+	}
+	if trRoot == nil {
+		return true
+	}
+	root.track(trRoot)
+	return walkRootedJUnitReportTree(projectDir, resultsPath, threshold, freshOnly, matchesScope, onStale, candidates, selection, root, trRoot)
+}
+
+func walkRootedJUnitReportTree(projectDir, resultsPath string, threshold time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string, rootedReport), candidates *int, selection *junitReportSelection, root *checkoutRoot, r *os.Root) bool {
+	stopped := false
+	_ = fs.WalkDir(r.FS(), ".", func(relPath string, entry fs.DirEntry, walkErr error) error {
+		nativeRel := filepath.FromSlash(relPath)
+		fullPath := resultsPath
+		if relPath != "." {
+			fullPath = filepath.Join(resultsPath, nativeRel)
+		}
+		if walkErr != nil {
+			if isJUnitScanErrorPath(projectDir, fullPath) {
+				addSelectionError(selection, projectDir, fullPath, walkErr)
+			}
+			if relPath != "." && entry != nil && entry.IsDir() && entry.Name() == "build" && errors.Is(walkErr, fs.ErrPermission) {
+				if !walkSearchableBuildResults(projectDir, fullPath, threshold, freshOnly, matchesScope, onStale, candidates, selection, root) {
+					stopped = true
+					return fs.SkipAll
+				}
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if relPath != "." && isJUnitReportPath(projectDir, fullPath, entry.Name()) {
+			if matchesScope != nil && !matchesScope(fullPath) {
+				return nil
+			}
+			*candidates++
+			if *candidates > maxJUnitWalkEntries {
+				selection.walkTruncated = true
+				stopped = true
+				return fs.SkipAll
+			}
+			if freshOnly {
+				var (
+					info fs.FileInfo
+					err  error
+				)
+				if entry.Type()&fs.ModeSymlink != 0 {
+					info, err = r.Stat(nativeRel)
+				} else {
+					info, err = entry.Info()
+				}
+				if err != nil {
+					addSelectionError(selection, projectDir, fullPath, err)
+					return nil
+				}
+				if info.ModTime().Before(threshold) {
+					if onStale != nil && selection.discovered == 0 {
+						onStale(fullPath, rootedReport{root: r, rel: nativeRel})
+					}
+					return nil
+				}
+			}
+			selection.addRooted(fullPath, rootedReport{root: r, rel: nativeRel})
+			return nil
+		}
+		if relPath != "." && entry.IsDir() && artifacts.ShouldSkipDir(entry) {
+			return fs.SkipDir
 		}
 		return nil
 	})

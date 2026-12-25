@@ -6,8 +6,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"build-brief/internal/gradle"
+	"build-brief/internal/runner"
 )
 
 func TestSelectJUnitReportFilesRejectsTraversalSelectors(t *testing.T) {
@@ -232,4 +236,157 @@ func TestUnscopedJUnitWalkThroughSearchableBuild(t *testing.T) {
 	if !reflect.DeepEqual(got.files, []string{report}) || got.errorCount != 0 {
 		t.Fatalf("expected readable reports inside searchable build directory, got %+v", got)
 	}
+	wantRel := filepath.Join("test", "TEST-Readable.xml")
+	if got.rootedFiles[report].rel != wantRel || got.rootedFiles[report].root == nil {
+		t.Fatalf("expected rooted fallback path %q, got %+v", wantRel, got.rootedFiles[report])
+	}
+}
+
+func TestUnscopedJUnitWalkPreservesErrorOnNestedBuildInTestResults(t *testing.T) {
+	project := t.TempDir()
+	nestedBuild := filepath.Join(project, "app", "build", "test-results", "test", "build")
+	writeGeneratedFile(t, filepath.Join(nestedBuild, "TEST-Hidden.xml"), "<testsuite/>")
+	if err := os.Chmod(nestedBuild, 0111); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(nestedBuild, 0755) })
+	if _, err := os.ReadDir(nestedBuild); err == nil {
+		t.Skip("directory is still listable")
+	}
+	got := selectJUnitReportFiles(project, time.Now().Add(-time.Minute), false, semanticInvocation{})
+	if got.errorCount != 1 || len(got.errors) != 1 || !strings.Contains(got.errors[0], "app/build/test-results/test/build") {
+		t.Fatalf("expected permission error inside test-results to be preserved, got %+v", got)
+	}
+}
+
+func TestPermissionFallbackConfinesDiscoveryAndReadsToCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 0111 and unprivileged symlinks are Unix-specific")
+	}
+
+	t.Run("swapped build symlink outside checkout is rejected", func(t *testing.T) {
+		project := t.TempDir()
+		outside := t.TempDir()
+		writeGeneratedFile(t, filepath.Join(outside, "test-results", "test", "TEST-Outside.xml"), `<testsuite><testcase name="secret" classname="OutsideTest"/></testsuite>`)
+		if err := os.MkdirAll(filepath.Join(project, "app"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		buildLink := filepath.Join(project, "app", "build")
+		if err := os.Symlink(outside, buildLink); err != nil {
+			t.Fatal(err)
+		}
+
+		root := &checkoutRoot{}
+		defer root.close()
+		sel := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
+		candidates := 0
+		walkSearchableBuildResults(project, buildLink, time.Now().Add(-time.Minute), true, nil, nil, &candidates, &sel, root)
+		if len(sel.files) != 0 {
+			t.Fatalf("expected symlinked build dir outside checkout to yield no files, got %+v", sel)
+		}
+	})
+
+	t.Run("searchable build parses in-checkout report and blocks escaping symlinks", func(t *testing.T) {
+		project := t.TempDir()
+		outside := t.TempDir()
+		secretFile := filepath.Join(outside, "TEST-Secret.xml")
+		writeGeneratedFile(t, secretFile, `<testsuite><testcase name="secret" classname="OutsideTest"/></testsuite>`)
+
+		build := filepath.Join(project, "app", "build")
+		reportDir := filepath.Join(build, "test-results", "test")
+		insideFile := filepath.Join(reportDir, "TEST-Inside.xml")
+		writeGeneratedFile(t, insideFile, `<testsuite><testcase name="ok" classname="InsideTest"/></testsuite>`)
+		if err := os.Symlink(secretFile, filepath.Join(reportDir, "TEST-Escape.xml")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(build, 0111); err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(build, 0755) })
+		if _, err := os.ReadDir(build); err == nil {
+			t.Skip("directory is still listable")
+		}
+
+		summary, err := Reduce(gradle.Command{Args: []string{"test"}, ProjectDir: project}, runner.Result{
+			ExitCode:   0,
+			StartTime:  time.Now().Add(-time.Minute),
+			RawLogPath: writeTestLog(t, []string{"BUILD SUCCESSFUL"}),
+		})
+		if err != nil {
+			t.Fatalf("Reduce failed: %v", err)
+		}
+		if summary.PassedTestCount != 1 || summary.JUnitScan == nil || summary.JUnitScan.Parsed != 1 {
+			t.Fatalf("expected only in-checkout report to be parsed, got summary=%+v scan=%+v", summary, summary.JUnitScan)
+		}
+		if summary.JUnitScan.ErrorCount != 1 {
+			t.Fatalf("expected escaping report symlink to record 1 error, got %+v", summary.JUnitScan)
+		}
+	})
+
+	t.Run("searchable build blocks test-results symlink outside checkout", func(t *testing.T) {
+		project := t.TempDir()
+		outside := t.TempDir()
+		writeGeneratedFile(t, filepath.Join(outside, "test", "TEST-Outside.xml"), `<testsuite><testcase name="secret" classname="OutsideTest"/></testsuite>`)
+
+		build := filepath.Join(project, "app", "build")
+		if err := os.MkdirAll(build, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(build, "test-results")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(build, 0111); err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(build, 0755) })
+		if _, err := os.ReadDir(build); err == nil {
+			t.Skip("directory is still listable")
+		}
+
+		summary, err := Reduce(gradle.Command{Args: []string{"test"}, ProjectDir: project}, runner.Result{
+			ExitCode:   0,
+			StartTime:  time.Now().Add(-time.Minute),
+			RawLogPath: writeTestLog(t, []string{"BUILD SUCCESSFUL"}),
+		})
+		if err != nil {
+			t.Fatalf("Reduce failed: %v", err)
+		}
+		if summary.PassedTestCount != 0 || (summary.JUnitScan != nil && summary.JUnitScan.Parsed != 0) {
+			t.Fatalf("expected symlinked test-results outside checkout not to be parsed, got %+v", summary)
+		}
+	})
+
+	t.Run("reused report under searchable build is opened through checkout root", func(t *testing.T) {
+		project := t.TempDir()
+		build := filepath.Join(project, "app", "build")
+		report := filepath.Join(build, "test-results", "test", "TEST-Cached.xml")
+		writeGeneratedFile(t, report, `<testsuite><testcase name="cached" classname="CachedTest"/></testsuite>`)
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(report, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(build, 0111); err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(build, 0755) })
+		if _, err := os.ReadDir(build); err == nil {
+			t.Skip("directory is still listable")
+		}
+
+		sel := selectJUnitReportFiles(project, time.Now(), true, analyzeSemanticInvocation([]string{"test"}))
+		if !sel.reused || len(sel.files) != 1 || sel.files[0] != report || sel.rootedFiles[report].root == nil {
+			t.Fatalf("expected reused rooted selection for cached report, got %+v", sel)
+		}
+		summary, err := Reduce(gradle.Command{Args: []string{"test"}, ProjectDir: project}, runner.Result{
+			ExitCode:   0,
+			StartTime:  time.Now(),
+			RawLogPath: writeTestLog(t, []string{"BUILD SUCCESSFUL"}),
+		})
+		if err != nil {
+			t.Fatalf("Reduce failed: %v", err)
+		}
+		if summary.PassedTestCount != 1 || summary.JUnitScan == nil || summary.JUnitScan.ResultsSource != "reused" {
+			t.Fatalf("expected reused report under searchable build to parse, got summary=%+v scan=%+v", summary, summary.JUnitScan)
+		}
+	})
 }
