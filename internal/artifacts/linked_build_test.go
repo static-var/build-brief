@@ -224,6 +224,11 @@ func TestBoundBuildTargetSurvivesLinkChange(t *testing.T) {
 	if err := os.Symlink("one", build); err != nil {
 		t.Skip(err)
 	}
+	writeFile(t, filepath.Join(project, "one/shared/apk/app.apk"), "apk")
+	writeFile(t, filepath.Join(project, "two/shared/apk/app.apk"), "replacement")
+	if err := os.Symlink(filepath.Join(build, "shared"), filepath.Join(project, "one", "outputs")); err != nil {
+		t.Skip(err)
+	}
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
@@ -252,6 +257,14 @@ func TestBoundBuildTargetSurvivesLinkChange(t *testing.T) {
 	defer got.hint.close()
 	if got.hint.info.Size() != 3 {
 		t.Fatalf("reported replacement archive of size %d", got.hint.info.Size())
+	}
+	root, rel, err := c.artifactLocation(filepath.Join(build, "outputs/apk/app.apk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := root.Lstat(rel)
+	if err != nil || info.Size() != 3 {
+		t.Fatalf("logical build alias reached a replacement: %v, %v", info, err)
 	}
 }
 
@@ -306,5 +319,95 @@ func TestArtifactLookupKeepsSelectedBuildAfterRename(t *testing.T) {
 	info, err := root.Lstat(rel)
 	if err != nil || info.Size() != 3 {
 		t.Fatalf("did not keep original output: %v, %v", info, err)
+	}
+}
+
+func TestAbsoluteBuildTargetUsesVerifiedCheckoutName(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "project")
+	alias := filepath.Join(base, "alias")
+	archive := filepath.Join(project, "out", "libs", "app.jar")
+	writeFile(t, archive, "jar")
+	real, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(project, alias); err != nil {
+		t.Skip(err)
+	}
+	c := newArtifactCollector(alias)
+	c.pinHints()
+	defer c.closeHints()
+	if c.hintRoot == nil {
+		t.Fatal("could not open checkout alias")
+	}
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Skip(err)
+	}
+	writeFile(t, archive, "replacement")
+	sep := string(filepath.Separator)
+	target := filepath.Dir(real) + sep + "." + sep + filepath.Base(real) + sep + "." + sep + "out"
+	link, err := c.openBuildLink("build", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.root.Close()
+	info, err := link.root.Stat("libs/app.jar")
+	if err != nil || info.Size() != 3 {
+		t.Fatalf("did not keep original build directory: %v, %v", info, err)
+	}
+}
+
+func TestLinkedOutputWithParentStepAfterAlias(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("requires Unix path resolution")
+	}
+	for _, absolute := range []bool{false, true} {
+		project := t.TempDir()
+		for _, dir := range []string{"real-build", "sub/deeper"} {
+			if err := os.MkdirAll(filepath.Join(project, dir), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hop := "sub/deeper"
+		if absolute {
+			hop = filepath.Join(project, hop)
+		}
+		for path, target := range map[string]string{"build": "real-build", "real-build/outputs": "../hop/../shared", "hop": hop} {
+			if err := os.Symlink(target, filepath.Join(project, path)); err != nil {
+				t.Skip(err)
+			}
+		}
+		writeFile(t, filepath.Join(project, "sub/shared/apk/app.apk"), "apk")
+		writeFile(t, filepath.Join(project, "shared/apk/app.apk"), "wrong file")
+		got := FindAvailableWithMetadata(project, []string{"unrelated.jar"})
+		if got.Metadata.ErrorCount != 0 || len(got.Artifacts) != 1 || got.Artifacts[0].Path != "build/outputs/apk/app.apk" || got.Artifacts[0].SizeBytes != 3 {
+			t.Errorf("wrong output for hop %q: %+v", hop, got)
+		}
+	}
+}
+
+func TestBuildTargetInDistinctCaseVariantCheckout(t *testing.T) {
+	base := t.TempDir()
+	project := filepath.Join(base, "checkout")
+	other := filepath.Join(base, "CHECKOUT")
+	writeFile(t, filepath.Join(project, "out", "app.jar"), "wrong")
+	if err := os.Mkdir(other, 0700); os.IsExist(err) {
+		t.Skip("requires case-sensitive directories")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(other, "out", "app.jar"), "jar")
+	c := newArtifactCollector(project)
+	c.pinHints()
+	defer c.closeHints()
+	link, err := c.openBuildLink("build", filepath.Join(other, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.root.Close()
+	info, err := link.root.Stat("app.jar")
+	if err != nil || info.Size() != 3 {
+		t.Fatalf("case-only match selected a different checkout: %v, %v", info, err)
 	}
 }
