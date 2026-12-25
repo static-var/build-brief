@@ -3,6 +3,7 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -12,6 +13,26 @@ import (
 
 // StatConfinedFile reads metadata without opening the hinted file.
 func StatConfinedFile(project *os.Root, rel string) (os.FileInfo, error) {
+	info, err := lstatSearchable(project, rel)
+	if info != nil && !info.Mode().IsRegular() {
+		return nil, os.ErrPermission
+	}
+	return info, err
+}
+
+// LstatConfined retries a lookup under a search-only directory without following links.
+func LstatConfined(project *os.Root, rel string) (os.FileInfo, error) {
+	info, err := project.Lstat(rel)
+	if !errors.Is(err, os.ErrPermission) {
+		return info, err
+	}
+	if child, retryErr := lstatSearchable(project, rel); child != nil || retryErr != nil {
+		return child, retryErr
+	}
+	return nil, err
+}
+
+func lstatSearchable(project *os.Root, rel string) (os.FileInfo, error) {
 	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
 		return nil, os.ErrPermission
 	}
@@ -30,10 +51,6 @@ func StatConfinedFile(project *os.Root, rel string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, os.ErrPermission
-	}
-
 	return &confinedFileInfo{name: filepath.Base(rel), stat: st}, nil
 }
 
@@ -47,7 +64,7 @@ func (f *confinedFileInfo) Size() int64  { return int64(f.stat.Size) }
 func (f *confinedFileInfo) ModTime() time.Time {
 	return time.Unix(int64(f.stat.Mtim.Sec), int64(f.stat.Mtim.Nsec))
 }
-func (f *confinedFileInfo) IsDir() bool { return false }
+func (f *confinedFileInfo) IsDir() bool { return f.stat.Mode&unix.S_IFMT == unix.S_IFDIR }
 func (f *confinedFileInfo) Sys() any {
 	copy := f.stat
 	return &copy
@@ -55,6 +72,23 @@ func (f *confinedFileInfo) Sys() any {
 
 func (f *confinedFileInfo) Mode() os.FileMode {
 	mode := os.FileMode(f.stat.Mode & 0777)
+	switch f.stat.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+	case unix.S_IFDIR:
+		mode |= os.ModeDir
+	case unix.S_IFLNK:
+		mode |= os.ModeSymlink
+	case unix.S_IFIFO:
+		mode |= os.ModeNamedPipe
+	case unix.S_IFSOCK:
+		mode |= os.ModeSocket
+	case unix.S_IFCHR:
+		mode |= os.ModeDevice | os.ModeCharDevice
+	case unix.S_IFBLK:
+		mode |= os.ModeDevice
+	default:
+		mode |= os.ModeIrregular
+	}
 	if f.stat.Mode&unix.S_ISUID != 0 {
 		mode |= os.ModeSetuid
 	}

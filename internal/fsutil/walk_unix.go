@@ -63,3 +63,11 @@ func walkOpenedFiles(dir *os.File, project *os.Root, rel string, visit func(stri
 	}
 	walk(dir, "", 0)
 }
+
+func openChildDir(parent *os.File, name string) (*os.File, error) {
+	fd, err := openatUnixNoEINTR(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
