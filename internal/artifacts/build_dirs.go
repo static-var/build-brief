@@ -61,14 +61,23 @@ func walkBuildDirs(projectDir string, visit func(string, error)) {
 	}
 	if workers <= 1 || len(dirs) < 4 {
 		for _, child := range dirs {
-			walkBuildDirsSequential(filepath.Join(projectDir, child.Name()), child, visit)
+			walkBuildDirsSequential(filepath.Join(projectDir, child.Name()), child, nil, func(p string, e error) bool {
+				visit(p, e)
+				return true
+			})
 		}
 		return
 	}
 
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+
 	active := make([]chan buildDirEvent, 0, workers)
 	nextToLaunch := 0
-	var wg sync.WaitGroup
 
 	launch := func(idx int) chan buildDirEvent {
 		ch := make(chan buildDirEvent, buildDirStreamChannelCap)
@@ -77,8 +86,13 @@ func walkBuildDirs(projectDir string, visit func(string, error)) {
 		go func() {
 			defer wg.Done()
 			defer close(ch)
-			walkBuildDirsSequential(filepath.Join(projectDir, child.Name()), child, func(p string, e error) {
-				ch <- buildDirEvent{path: p, err: e}
+			walkBuildDirsSequential(filepath.Join(projectDir, child.Name()), child, done, func(p string, e error) bool {
+				select {
+				case ch <- buildDirEvent{path: p, err: e}:
+					return true
+				case <-done:
+					return false
+				}
 			})
 		}()
 		return ch
@@ -101,7 +115,6 @@ func walkBuildDirs(projectDir string, visit func(string, error)) {
 			nextToLaunch++
 		}
 	}
-	wg.Wait()
 }
 
 func filterAndSortBuildDirCandidates(children []os.DirEntry) []os.DirEntry {
@@ -119,25 +132,37 @@ func filterAndSortBuildDirCandidates(children []os.DirEntry) []os.DirEntry {
 	return dirs
 }
 
-func walkBuildDirsSequential(path string, entry fs.DirEntry, visit func(string, error)) {
+func walkBuildDirsSequential(path string, entry fs.DirEntry, done <-chan struct{}, visit func(string, error) bool) bool {
+	if done != nil {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+	}
 	if entry.Name() == "build" {
 		if entry.IsDir() {
-			visit(path, nil)
+			return visit(path, nil)
 		} else if entry.Type()&fs.ModeSymlink != 0 {
 			if target, err := os.Stat(path); err == nil && target.IsDir() {
-				visit(path, nil)
+				return visit(path, nil)
 			}
 		}
-		return
+		return true
 	}
 	if !entry.IsDir() || ShouldSkipDir(entry) {
-		return
+		return true
 	}
 	children, err := fsutil.ReadDirUnsorted(path)
 	if err != nil {
-		visit(path, err)
+		if !visit(path, err) {
+			return false
+		}
 	}
 	for _, child := range filterAndSortBuildDirCandidates(children) {
-		walkBuildDirsSequential(filepath.Join(path, child.Name()), child, visit)
+		if !walkBuildDirsSequential(filepath.Join(path, child.Name()), child, done, visit) {
+			return false
+		}
 	}
+	return true
 }
