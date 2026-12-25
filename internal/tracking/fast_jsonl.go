@@ -84,15 +84,12 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 	buffer := bufio.NewWriterSize(file, 64*1024)
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
-	writeRecord := func(rec Record, existing bool) error {
+	writeRecord := func(rec Record) error {
 		encoded.Reset()
 		if err := encodeTrackingRecord(encoder, rec); err != nil {
 			return err
 		}
 		if encoded.Len() > maxHistoryLineBytes {
-			if existing {
-				return nil
-			}
 			return errors.New("encoded tracking record exceeds 1 MiB")
 		}
 		_, err := buffer.Write(encoded.Bytes())
@@ -126,7 +123,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 					continue
 				}
 				rec.Command = sanitized
-				if err := writeRecord(rec, true); err != nil {
+				if err := writeRecord(rec); err != nil {
 					return err
 				}
 				continue
@@ -139,7 +136,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 				continue
 			}
 			rec.Command = sanitize(rec.Command)
-			if err := writeRecord(rec, true); err != nil {
+			if err := writeRecord(rec); err != nil {
 				return err
 			}
 		}
@@ -152,7 +149,7 @@ func compactAndAppendRecord(path string, record Record, cutoff time.Time) (err e
 		}
 	}
 
-	if err := writeRecord(record, false); err != nil {
+	if err := writeRecord(record); err != nil {
 		return err
 	}
 	if err := buffer.Flush(); err != nil {

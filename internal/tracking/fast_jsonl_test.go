@@ -252,6 +252,31 @@ func TestRecordRunRejectsOversizedEncodedLine(t *testing.T) {
 	}
 }
 
+func TestRecordRunPreservesHistoryWhenMigrationExceedsLimit(t *testing.T) {
+	setTrackingEnv(t)
+	path, err := dbPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := Record{Timestamp: time.Now(), Command: "gradle test", ProjectPath: "x"}
+	line, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stored line fits exactly. Adding the tracking version would overflow it.
+	record.ProjectPath = strings.Repeat("x", maxHistoryLineBytes-len(line))
+	if err := writeRecords(path, []Record{record}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordRun(Record{Timestamp: time.Now(), Command: "gradle check"}); err == nil {
+		t.Error("expected compaction to reject the expanded record")
+	}
+	saved, err := loadRecords(path)
+	if err != nil || len(saved) != 1 || saved[0].Command != record.Command || saved[0].ProjectPath != record.ProjectPath {
+		t.Fatalf("lost the original record during migration: count %d, err %v", len(saved), err)
+	}
+}
+
 func TestRecordRunConcurrentAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
