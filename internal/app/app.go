@@ -133,7 +133,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	trackingCommand := command.TrackingLine()
 
 	runResult, err := runGradle(ctx, command, opts.LogDir, runner.Options{
-		ProgressInterval: 30 * time.Second,
+		ProgressInterval:     30 * time.Second,
+		SkipArtifactSnapshot: opts.Mode == "raw",
 		Progress: func(event runner.ProgressEvent) {
 			fmt.Fprintf(stderr, "build-brief: still running after %s (raw log: %s)\n", formatElapsed(event.Elapsed), event.RawLogPath)
 		},
@@ -158,12 +159,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	var rawTokens int
 	var tokenErr, renderErr error
+	tokenMetricsAvailable := false
 	if opts.Mode == "raw" {
 		rawTokens, tokenErr, renderErr = renderRawAndCountTokens(stdout, runResult.RawLogPath)
-	} else {
+		tokenMetricsAvailable = tokenErr == nil
+	} else if !opts.CI {
 		rawTokens, tokenErr = estimateFileTokens(runResult.RawLogPath)
+		tokenMetricsAvailable = tokenErr == nil
 	}
-	tokenMetricsAvailable := tokenErr == nil
 	if tokenErr != nil {
 		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", tokenErr)
 		rawTokens = 0

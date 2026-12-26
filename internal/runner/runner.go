@@ -52,8 +52,9 @@ type ProgressEvent struct {
 }
 
 type Options struct {
-	Progress         func(ProgressEvent)
-	ProgressInterval time.Duration
+	Progress             func(ProgressEvent)
+	ProgressInterval     time.Duration
+	SkipArtifactSnapshot bool
 }
 
 const (
@@ -157,7 +158,7 @@ func RunWithOptions(ctx context.Context, command gradle.Command, logDir string, 
 		}
 	}()
 	artifactSnapshot := artifacts.Snapshot{}
-	if !gradle.AnalyzeArgs(command.Args).IsPureInformational {
+	if !opts.SkipArtifactSnapshot && !gradle.AnalyzeArgs(command.Args).IsPureInformational {
 		artifactSnapshot = artifacts.Capture(command.ProjectDir)
 	}
 
