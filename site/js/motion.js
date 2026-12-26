@@ -1,29 +1,36 @@
 // Decides when a picture may move, and brings the still version back when it may not.
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
-
-export function whenMotionAllowed(start) {
-  if (calm.matches) calm.addEventListener("change", start, { once: true });
-  else start();
-}
+export const calm = matchMedia("(prefers-reduced-motion: reduce)");
+export const paper = matchMedia("print");
 
 // play() starts the moving version and returns a function that stops it.
-export function keepPlaying(canvas, fits, play) {
+// after() runs whenever the layout may have changed.
+export function keepPlaying(root, { play, fits = () => true, after = () => {} }) {
   let stop;
-  let lost = false;
+  let broken = false;
   const update = () => {
-    const wanted = !lost && !calm.matches && fits();
+    const wanted = !broken && !calm.matches && !paper.matches && fits();
     if (wanted && !stop) {
-      stop = play();
+      root.classList.add("live");
+      try {
+        stop = play();
+      } catch (error) {
+        broken = true;
+        root.classList.remove("live");
+        console.warn(error);
+      }
     } else if (!wanted && stop) {
       stop();
       stop = undefined;
+      root.classList.remove("live");
     }
+    after();
   };
-  canvas.addEventListener("webglcontextlost", () => {
-    lost = true;
+  root.querySelector("canvas").addEventListener("webglcontextlost", () => {
+    broken = true;
     update();
   });
   calm.addEventListener("change", update);
+  paper.addEventListener("change", update);
   addEventListener("resize", update);
   update();
 }

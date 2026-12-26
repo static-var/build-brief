@@ -190,7 +190,6 @@ export async function startHerd(root) {
       build();
       draw(seconds);
     });
-    root.classList.add("live");
     build();
     draw(seconds);
     seen.observe(root);
@@ -205,10 +204,9 @@ export async function startHerd(root) {
       cancelAnimationFrame(frame);
       seen.disconnect();
       sized.disconnect();
-      root.classList.remove("live");
       pause.hidden = true;
     };
   }
 
-  keepPlaying(canvas, () => true, play);
+  keepPlaying(root, { play });
 }

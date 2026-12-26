@@ -2,12 +2,13 @@
 import { BASELINE, colorOf, glyphIndex } from "./gl.js";
 import { loadImage, readTones, rowText } from "./log.js";
 import { KIND, Mosaic, STRIDE } from "./mosaic.js";
-import { keepPlaying } from "./motion.js";
+import { keepPlaying, paper } from "./motion.js";
 
 const FONT = '"Spline Sans Mono"';
 const LINE = 1.62; // cell height for a cell width of 1
 const EYE = [0.467, 0.25];
 const SEAM = 80; // the next section's block edge covers this much of the stage
+const SCENES = [0, 0.42, 1]; // how far to scroll for the opening, the close-up and the result
 const REST = 5000; // stop drawing this long after the last scroll or pointer move
 
 const clamp = (x) => Math.min(1, Math.max(0, x));
@@ -166,14 +167,68 @@ export async function startStory(root) {
     element.classList.toggle("away", amount < 0.01);
   };
 
+  let progress;
+
+  // Where the reader is: a scene of the opening, or a point inside something further down.
+  function readPlace() {
+    const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar"));
+    const bottom = root.getBoundingClientRect().bottom;
+    if (bottom > innerHeight / 2) {
+      if (root.classList.contains("live")) return { progress: measure() };
+      const scene = shots.findLastIndex((shot) => shot.getBoundingClientRect().top < innerHeight / 2);
+      return { progress: SCENES[Math.max(0, scene)] };
+    }
+    const y = Math.max(bar, bottom) + 40;
+    const element = document.elementFromPoint(innerWidth / 2, y);
+    if (!element) return undefined;
+    const box = element.getBoundingClientRect();
+    return { element, y, share: (y - box.top) / box.height };
+  }
+
+  function goTo(place) {
+    let distance;
+    if (place.element) {
+      const box = place.element.getBoundingClientRect();
+      distance = box.top + box.height * place.share - place.y;
+    } else if (root.classList.contains("live")) {
+      const travel = root.offsetHeight - stage.offsetHeight;
+      const top = parseFloat(getComputedStyle(stage).top) || 0;
+      distance = root.getBoundingClientRect().top - top + place.progress * travel;
+    } else {
+      const scene = place.progress < 0.25 ? 0 : place.progress < 0.7 ? 1 : 2;
+      distance = scene === 0 ? -scrollY : shots[scene].getBoundingClientRect().top - 80;
+    }
+    scrollBy({ top: distance, behavior: "instant" });
+    progress = undefined;
+  }
+
+  // Switching between moving and still changes the height of the page. Keep the reader in place.
+  let place = readPlace();
+  let height = root.offsetHeight;
+  function keepPlace() {
+    if (paper.matches) {
+      height = 0;
+      return;
+    }
+    if (root.offsetHeight === height) return;
+    height = root.offsetHeight;
+    if (place) goTo(place);
+  }
+  addEventListener(
+    "scroll",
+    () => {
+      if (!paper.matches && root.offsetHeight === height) place = readPlace();
+    },
+    { passive: true }
+  );
+
   function play() {
-    root.classList.add("live");
     build();
     const listeners = new AbortController();
     const { signal } = listeners;
     const pointer = [-999, -999, 0];
     let push = 0;
-    let progress = measure();
+    progress = undefined;
     let last = performance.now();
     let started = last;
     let rest = last + REST;
@@ -184,6 +239,7 @@ export async function startStory(root) {
       const step = Math.min(64, now - last);
       last = now;
       const target = measure();
+      progress ??= target;
       progress += (target - progress) * (1 - Math.exp(-step / 70));
       if (Math.abs(target - progress) < 0.0002) progress = target;
       else rest = now + REST;
@@ -222,7 +278,14 @@ export async function startStory(root) {
     }
 
     addEventListener("scroll", wake, { signal, passive: true });
-    stage.addEventListener("pointerleave", () => (push = 0), { signal });
+    stage.addEventListener(
+      "pointerleave",
+      () => {
+        push = 0;
+        wake();
+      },
+      { signal }
+    );
     stage.addEventListener(
       "pointermove",
       (event) => {
@@ -235,15 +298,18 @@ export async function startStory(root) {
       },
       { signal }
     );
-    const seen = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-      if (visible) wake();
-    });
+    const seen = new IntersectionObserver(
+      ([entry]) => {
+        visible = entry.isIntersecting;
+        if (visible) wake();
+      },
+      { rootMargin: `-${getComputedStyle(stage).top} 0px 0px` } // not behind the header
+    );
     seen.observe(stage);
     let size = `${stage.clientWidth}x${stage.clientHeight}`;
     const sized = new ResizeObserver(() => {
       const next = `${stage.clientWidth}x${stage.clientHeight}`;
-      if (next === size) return;
+      if (next === size || paper.matches) return;
       size = next;
       build();
       wake();
@@ -257,7 +323,6 @@ export async function startStory(root) {
       listeners.abort();
       seen.disconnect();
       sized.disconnect();
-      root.classList.remove("live");
       for (const shot of shots) {
         shot.classList.remove("away");
         shot.style.opacity = "";
@@ -276,5 +341,5 @@ export async function startStory(root) {
     return room;
   }
 
-  keepPlaying(canvas, fits, play);
+  keepPlaying(root, { play, fits, after: keepPlace });
 }

@@ -19,7 +19,7 @@
 }
 
 *,*::before,*::after{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:calc(var(--bar) + 16px);-webkit-text-size-adjust:100%}
+html{overflow-anchor:none;scroll-behavior:smooth;scroll-padding-top:calc(var(--bar) + 16px);-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--paper);color:var(--night);font:400 1.125rem/1.55 var(--sans);-webkit-font-smoothing:antialiased}
 h1,h2,h3,p,ul,dl,dd,pre,figure{margin:0}
 ul{padding:0;list-style:none}

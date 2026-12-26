@@ -1,22 +1,32 @@
 import { startHerd } from "./herd.js";
-import { whenMotionAllowed } from "./motion.js";
+import { calm } from "./motion.js";
 import { startStory } from "./story.js";
 
-const story = document.querySelector(".story");
-if (story) whenMotionAllowed(() => startStory(story));
-
-// The elephants load when they are about a screen away.
+// Moving pictures are only fetched when motion is allowed and the picture is about a screen away.
+// If one cannot start, its still version stays.
+const waiting = new Map();
 const near = new IntersectionObserver(
   (entries) => {
     for (const { isIntersecting, target } of entries) {
-      if (!isIntersecting) continue;
+      if (!isIntersecting || calm.matches) continue;
+      const start = waiting.get(target);
+      waiting.delete(target);
       near.unobserve(target);
-      whenMotionAllowed(() => startHerd(target));
+      start(target).catch(console.warn);
     }
   },
   { rootMargin: "900px 0px" }
 );
-for (const herd of document.querySelectorAll(".herd")) near.observe(herd);
+for (const story of document.querySelectorAll(".story")) waiting.set(story, startStory);
+for (const herd of document.querySelectorAll(".herd")) waiting.set(herd, startHerd);
+const watch = () => {
+  for (const picture of waiting.keys()) {
+    near.unobserve(picture);
+    near.observe(picture);
+  }
+};
+calm.addEventListener("change", watch);
+watch();
 
 for (const list of document.querySelectorAll("[role=tablist]")) {
   const tabs = [...list.querySelectorAll("[role=tab]")];
@@ -44,6 +54,9 @@ for (const list of document.querySelectorAll("[role=tablist]")) {
   choose(tabs[0]);
   list.hidden = false;
 }
+
+// Hiding the other tabs made the page shorter. Someone who followed a link to a section still lands there.
+document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: "instant" });
 
 for (const button of document.querySelectorAll("[data-copy], [data-copy-from]")) {
   const label = button.textContent;
