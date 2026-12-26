@@ -1956,6 +1956,15 @@ func TestReduceDoesNotDoubleCountEvictedStandardRootHint(t *testing.T) {
 	}
 }
 
+func TestRejectedFrameworkHintIsOmitted(t *testing.T) {
+	hints := newArtifactHintCollector()
+	hints.add("custom-output/Kit.xcframework/../sibling.jar")
+	got := hints.finish()
+	if got == nil || got.Observed != 1 || got.Retained != 0 || got.Omitted != 1 || !got.Truncated {
+		t.Fatalf("rejected path must be counted only as omitted: %+v", got)
+	}
+}
+
 func TestReduceReportsBoundedArtifactHintRetention(t *testing.T) {
 	projectDir := t.TempDir()
 	const hintCount = 10_000

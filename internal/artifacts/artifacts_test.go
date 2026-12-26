@@ -11,6 +11,23 @@ import (
 	"time"
 )
 
+func TestNormalizeFrameworkHintUsesOriginalPathBoundaries(t *testing.T) {
+	for _, root := range []string{
+		"./build/İ/Foo.framework",
+		"./K/Bar.XCFramework",
+		"custom-output/Wrapper.framework/Kit.xcframework",
+		"./K/Foo.framework/Bar.XCFramework",
+		"/bad/\xff\xfe/Baz.framework",
+		"/abc/Thing.frameworK",
+	} {
+		for _, suffix := range []string{"", "/Info.plist", `\Foo.framework\Info.plist`} {
+			if got := NormalizeHint(root + suffix); got != root {
+				t.Errorf("NormalizeHint(%q) = %q, want %q", root+suffix, got, root)
+			}
+		}
+	}
+}
+
 func TestMergeScanMetadataPreservesGeneratedErrorsAndIncompleteness(t *testing.T) {
 	merged := MergeScanMetadata(
 		ScanMetadata{Discovered: 2, Reported: 1, Skipped: 1, Errors: []string{"generated: permission denied"}, ErrorCount: 1, ErrorBytes: int64(len("generated: permission denied")), SnapshotTruncated: true, Truncated: true},
@@ -128,8 +145,8 @@ func TestFindGeneratedDoesNotCountEvictedStandardRootHintAgain(t *testing.T) {
 
 func TestFindGeneratedBoundsHintInputAndKeepsMetadataTruthful(t *testing.T) {
 	projectDir := t.TempDir()
-	hints := make([]string, 0, maxScanCoverageRoots+1)
-	for i := 0; i < maxScanCoverageRoots+1; i++ {
+	hints := make([]string, 0, maxScanHints+1)
+	for i := 0; i < maxScanHints+1; i++ {
 		path := filepath.Join(projectDir, fmt.Sprintf("module-%03d", i), "build", "libs", "artifact.jar")
 		writeFile(t, path, "jar")
 		hints = append(hints, filepath.ToSlash(filepath.Join(fmt.Sprintf("module-%03d", i), "build", "libs", "artifact.jar")))
@@ -137,7 +154,7 @@ func TestFindGeneratedBoundsHintInputAndKeepsMetadataTruthful(t *testing.T) {
 
 	result := FindGeneratedWithMetadata(projectDir, time.Now().Add(-time.Hour), Snapshot{}, hints)
 
-	if result.Metadata.Discovered != maxScanCoverageRoots+1 || result.Metadata.Reported != maxArtifactsReported || result.Metadata.Skipped != 45 || !result.Metadata.HintsTruncated || !result.Metadata.Truncated {
+	if result.Metadata.Discovered != maxScanHints+1 || result.Metadata.Reported != maxArtifactsReported || result.Metadata.Skipped != 45 || !result.Metadata.HintsTruncated || !result.Metadata.Truncated {
 		t.Fatalf("expected bounded hint coverage with truthful metadata, got %+v", result.Metadata)
 	}
 }
