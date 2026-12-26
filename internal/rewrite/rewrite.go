@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -31,6 +33,25 @@ func HasPowerShellStopParsing(command string) bool {
 		}
 	}
 	return false
+}
+
+// AmbiguousPipeline reports whether the two shells disagree on which
+// segments are pipelines, or one cannot safely parse the command.
+func AmbiguousPipeline(command string) bool {
+	if !strings.Contains(command, "|") {
+		return false
+	}
+	pipelines := func(parts []part) []string {
+		var found []string
+		for _, part := range parts {
+			if part.hasPipe {
+				found = append(found, strings.TrimSpace(part.text))
+			}
+		}
+		return found
+	}
+	bash, ps := splitCommandChain(command, '\\'), splitCommandChain(command, '`')
+	return bash == nil || ps == nil || !slices.Equal(pipelines(bash), pipelines(ps))
 }
 
 func ShellCommand(command string) (string, bool) {
@@ -344,10 +365,6 @@ func joinCommandChain(parts []part, escape byte) string {
 }
 
 func splitCommandChain(command string, escape byte) []part {
-	// PowerShell also treats typographic quotes as delimiters.
-	if escape == '`' && strings.ContainsAny(command, "‘’‚‛“”„‟") {
-		return nil
-	}
 	var parts []part
 	var builder strings.Builder
 	inSingleQuote := false
@@ -372,6 +389,13 @@ func splitCommandChain(command string, escape byte) []part {
 	for i := 0; i < len(command); i++ {
 		ch := command[i]
 
+		// Stop at unsupported PowerShell quotes only in the parsed part of the line.
+		if escape == '`' && ch >= utf8.RuneSelf {
+			r, _ := utf8.DecodeRuneInString(command[i:])
+			if strings.ContainsRune("‘’‚‛“”„‟", r) {
+				return nil
+			}
+		}
 		if escaped {
 			builder.WriteByte(ch)
 			escaped = false
