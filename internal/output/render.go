@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"unicode"
 
@@ -391,17 +390,6 @@ func nonEmptyCustomMatches(groups []reducer.CustomMatchResult) []reducer.CustomM
 		}
 	}
 	return nonEmpty
-}
-
-func RenderRaw(w io.Writer, rawLogPath string) error {
-	file, err := os.Open(rawLogPath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	_, err = io.Copy(w, file)
-	return err
 }
 
 func renderStatusLine(summary reducer.Summary) string {

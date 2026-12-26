@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"build-brief/internal/config"
@@ -38,12 +40,13 @@ type Options struct {
 }
 
 var (
-	currentDir         = os.Getwd
-	estimateFileTokens = tracking.EstimateFileTokens
-	runGradle          = runner.RunWithOptions
-	renderSummaryFn    = renderSummary
-	recordRun          = tracking.RecordRun
-	detectGlobalTools  = install.DetectGlobalTools
+	currentDir           = os.Getwd
+	estimateFileTokens   = tracking.EstimateFileTokens
+	estimateReaderTokens = tracking.EstimateReaderTokens
+	runGradle            = runner.RunWithOptions
+	renderSummaryFn      = renderSummary
+	recordRun            = tracking.RecordRun
+	detectGlobalTools    = install.DetectGlobalTools
 )
 
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -156,19 +159,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 
-	rawTokens := 0 // Token fields are ints; zero represents unavailable metrics.
-	tokenMetricsAvailable := true
-	if estimated, err := estimateFileTokens(runResult.RawLogPath); err != nil {
-		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", err)
-		tokenMetricsAvailable = false
+	var rawTokens int
+	var tokenErr, renderErr error
+	if opts.Mode == "raw" {
+		rawTokens, tokenErr, renderErr = renderRawAndCountTokens(stdout, runResult.RawLogPath)
 	} else {
-		rawTokens = estimated
+		rawTokens, tokenErr = estimateFileTokens(runResult.RawLogPath)
+	}
+	tokenMetricsAvailable := tokenErr == nil
+	if tokenErr != nil {
+		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", tokenErr)
+		rawTokens = 0
 	}
 
 	switch opts.Mode {
 	case "raw":
-		if err := output.RenderRaw(stdout, runResult.RawLogPath); err != nil {
-			fmt.Fprintf(stderr, "build-brief: render raw output: %v\n", err)
+		if renderErr != nil {
+			fmt.Fprintf(stderr, "build-brief: render raw output: %v\n", renderErr)
 			return wrapperFailureExitCode(runResult.ExitCode)
 		}
 		if !opts.CI {
@@ -235,6 +242,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	return runResult.ExitCode
+}
+
+func renderRawAndCountTokens(stdout io.Writer, path string) (tokens int, tokenErr, renderErr error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err, err
+	}
+	defer file.Close()
+
+	// Count the same capture even if pruning removes its name. ReadAt leaves the output offset alone.
+	var count sync.WaitGroup
+	count.Go(func() {
+		tokens, tokenErr = estimateReaderTokens(io.NewSectionReader(file, 0, math.MaxInt64))
+	})
+	_, renderErr = io.Copy(stdout, file)
+	count.Wait()
+	return
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer) int {

@@ -941,6 +941,43 @@ func TestAppGradleHelper(t *testing.T) {
 	os.Exit(exitCode)
 }
 
+func TestRawOutputAndTokenCountReadTheWholeLog(t *testing.T) {
+	log := strings.Repeat("w: café 🌍\n", 10000)
+	path := writeAppRawLog(t, log)
+	var output bytes.Buffer
+	count, tokenErr, renderErr := renderRawAndCountTokens(&output, path)
+	if tokenErr != nil || renderErr != nil || count != tracking.EstimateTokens(log) || output.String() != log {
+		t.Fatalf("got %d tokens and %d bytes, count error %v, output error %v", count, output.Len(), tokenErr, renderErr)
+	}
+}
+
+func TestRunRawModeReportsUnavailableMetricsWithSharedWriter(t *testing.T) {
+	originalEstimate := estimateReaderTokens
+	estimateReaderTokens = func(io.Reader) (int, error) { return 0, io.ErrUnexpectedEOF }
+	t.Cleanup(func() { estimateReaderTokens = originalEstimate })
+	const log = "raw output 🌍\n"
+	stubAppRunResult(t, runner.Result{ExitCode: 9, RawLogPath: writeAppRawLog(t, log)})
+	var record tracking.Record
+	original := recordRun
+	recordRun = func(r tracking.Record) error {
+		record = r
+		return nil
+	}
+	t.Cleanup(func() { recordRun = original })
+
+	var output bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--mode", "raw", "--project-dir", t.TempDir(), "--gradle", os.Args[0], "test",
+	}, strings.NewReader(""), &output, &output)
+	if code != 9 || !strings.HasPrefix(output.String(), log+"build-brief: warning: estimate raw tokens:") {
+		t.Fatalf("raw output or warning lost: exit %d, output %q", code, output.String())
+	}
+	if record.Mode != "raw" || record.Success {
+		t.Fatalf("expected a failed raw run, got %+v", record)
+	}
+	assertZeroTokenMetrics(t, record)
+}
+
 func TestRunRawModeStreamsOutput(t *testing.T) {
 	projectDir := t.TempDir()
 	scriptPath := appGradleCommand(t, "raw-line-1\nraw-line-2\n", "", 0)
