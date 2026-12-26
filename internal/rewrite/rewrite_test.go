@@ -50,6 +50,7 @@ func TestPowerShellCommandWithExecutable(t *testing.T) {
 }
 
 func TestLiteralPipesInGradleArguments(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	for _, command := range []string{`gradle test -Pnote='a|b'`, `./gradlew test "-Pnote=a||b"`, `gradle test -Pnote=a\|b`} {
 		if got, changed := ShellCommand(command); !changed || got != "build-brief "+command {
 			t.Errorf("Bash rewrite %q = %q, %t", command, got, changed)

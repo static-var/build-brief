@@ -16,7 +16,7 @@ func TestAntigravityRewritesOnlyCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := "gradle test -Pnote='one && two'"
+	command := "gradle test -Pnote='one && two | three'"
 	if runtime.GOOS != "windows" {
 		command = "command -v gradle && " + command + " && echo done; ./gradlew check"
 	}
@@ -39,7 +39,7 @@ func TestAntigravityRewritesOnlyCommandLine(t *testing.T) {
 			continue
 		}
 		prefix := rewrite.ShellExecutable(binary)
-		want := "command -v gradle && " + prefix + " gradle test -Pnote='one && two' && echo done ; " + prefix + " ./gradlew check"
+		want := "command -v gradle && " + prefix + " gradle test -Pnote='one && two | three' && echo done ; " + prefix + " ./gradlew check"
 		var response map[string]map[string]string
 		if err := json.Unmarshal([]byte(stdout), &response); err != nil || len(response) != 1 ||
 			len(response["overwrite"]) != 1 || response["overwrite"]["CommandLine"] != want {
