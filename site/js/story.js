@@ -169,25 +169,28 @@ export async function startStory(root) {
 
   let progress;
 
-  // Where the reader is: a scene of the opening, or a point inside something further down.
+  // Where the reader is: a scene of the opening, a point inside an element, or both.
   function readPlace() {
+    if (scrollY < 1) return { progress: 0 };
     const bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar"));
     const bottom = root.getBoundingClientRect().bottom;
-    if (bottom > innerHeight / 2) {
-      if (root.classList.contains("live")) return { progress: measure() };
-      const scene = shots.findLastIndex((shot) => shot.getBoundingClientRect().top < innerHeight / 2);
-      return { progress: SCENES[Math.max(0, scene)] };
-    }
-    const y = Math.max(bar, bottom) + 40;
-    const element = document.elementFromPoint(innerWidth / 2, y);
-    if (!element) return undefined;
+    const inside = bottom > innerHeight / 2;
+    if (inside && root.classList.contains("live")) return { progress: measure() };
+    const y = (inside ? bar : Math.max(bar, bottom)) + 40;
+    const element = document.elementFromPoint(innerWidth / 2, y) ?? document.body;
     const box = element.getBoundingClientRect();
-    return { element, y, share: (y - box.top) / box.height };
+    const place = { element, y, share: (y - box.top) / box.height };
+    if (inside) {
+      const scene = shots.findLastIndex((shot) => shot.getBoundingClientRect().top < innerHeight / 2);
+      place.progress = SCENES[Math.max(0, scene)];
+    }
+    return place;
   }
 
   function goTo(place) {
     let distance;
-    if (place.element) {
+    const scenic = place.progress !== undefined;
+    if (place.element && !(scenic && root.classList.contains("live"))) {
       const box = place.element.getBoundingClientRect();
       distance = box.top + box.height * place.share - place.y;
     } else if (root.classList.contains("live")) {
@@ -212,7 +215,7 @@ export async function startStory(root) {
     }
     if (root.offsetHeight === height) return;
     height = root.offsetHeight;
-    if (place) goTo(place);
+    goTo(place);
   }
   addEventListener(
     "scroll",

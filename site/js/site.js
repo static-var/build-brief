@@ -10,6 +10,7 @@ const near = new IntersectionObserver(
     for (const { isIntersecting, target } of entries) {
       if (!isIntersecting || calm.matches) continue;
       const start = waiting.get(target);
+      if (!start) continue; // one batch can report the same picture twice
       waiting.delete(target);
       near.unobserve(target);
       start(target).catch(console.warn);
@@ -55,9 +56,6 @@ for (const list of document.querySelectorAll("[role=tablist]")) {
   list.hidden = false;
 }
 
-// Hiding the other tabs made the page shorter. Someone who followed a link to a section still lands there.
-document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: "instant" });
-
 for (const button of document.querySelectorAll("[data-copy], [data-copy-from]")) {
   const label = button.textContent;
   button.hidden = false;
@@ -75,6 +73,9 @@ for (const button of document.querySelectorAll("[data-copy], [data-copy-from]"))
     timer = setTimeout(() => (button.textContent = label), 1800);
   });
 }
+
+// The tabs and copy buttons changed the height of the page. Someone who followed a link to a section still lands there.
+document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: "instant" });
 
 const menu = document.querySelector(".menu");
 menu?.addEventListener("click", (event) => {
