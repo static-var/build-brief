@@ -771,19 +771,19 @@ func pluginGuidance(tool Tool) []string {
 	case "copilot-cli":
 		return []string{
 			"- The managed GitHub Copilot CLI plugin installs a local plugin bundle and registers it with `copilot plugin install`.",
-			"- Its `preToolUse` hook blocks routine raw `gradle` and `./gradlew` Bash commands, including chained `&&`, `||`, and `;` Gradle segments, and shows the build-brief executable to use. Run the command again with that executable before each Gradle command, and keep the original arguments.",
+			"- Its `preToolUse` hook blocks routine raw `gradle` and `./gradlew` Bash commands, including chained `&&`, `||`, and `;` Gradle segments, and shows the build-brief executable to use. Run the command again with that executable before each supported Gradle command, and keep the original arguments. Leave pipeline segments and batch launchers unchanged.",
 			"- GitHub Copilot CLI hooks act as a guardrail here rather than an in-place command rewriter, so keep raw Gradle available for intentional bypasses.",
 		}
 	case "claude-code":
 		return []string{
 			"- The managed Claude Code plugin installs a local marketplace and registers a local `build-brief` plugin with `claude plugin install`.",
-			"- Its `PreToolUse` hook blocks routine raw `gradle` and `./gradlew` Bash commands, including chained `&&`, `||`, and `;` Gradle segments, and shows the build-brief executable to use. Run the command again with that executable before each Gradle command, and keep the original arguments.",
+			"- Its `PreToolUse` hook blocks routine raw `gradle` and `./gradlew` Bash commands, including chained `&&`, `||`, and `;` Gradle segments, and shows the build-brief executable to use. Run the command again with that executable before each supported Gradle command, and keep the original arguments. Leave pipeline segments and batch launchers unchanged.",
 			"- Claude Code hooks provide the blocking guardrail, not an in-place command rewrite, so keep raw Gradle available when you intentionally want to bypass it.",
 		}
 	case "codex-cli":
 		return []string{
 			"- The managed Codex App & CLI plugin installs a local plugin bundle under the shared `~/.codex` configuration area and enables Codex `PreToolUse` hooks for `build-brief`.",
-			"- Its Bash hook blocks routine raw `gradle` and `./gradlew` commands, including chained `&&`, `||`, and `;` Gradle segments, and shows the build-brief executable to use. Run the command again with that executable before each Gradle command, and keep the original arguments.",
+			"- Its Bash hook blocks routine raw `gradle` and `./gradlew` commands, including chained `&&`, `||`, and `;` Gradle segments, and shows the build-brief executable to use. Run the command again with that executable before each supported Gradle command, and keep the original arguments. Leave pipeline segments and batch launchers unchanged.",
 			"- Codex hooks cannot transparently rewrite and continue in place today, so keep raw Gradle available when you intentionally want to bypass that guardrail.",
 		}
 	case "pi-coding-agent":
