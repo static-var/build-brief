@@ -176,8 +176,8 @@ export async function startStory(root) {
     const bottom = root.getBoundingClientRect().bottom;
     const inside = bottom > innerHeight / 2;
     if (inside && root.classList.contains("live")) return { progress: measure() };
-    const y = (inside ? bar : Math.max(bar, bottom)) + 40;
-    const element = document.elementFromPoint(innerWidth / 2, y) ?? document.body;
+    const y = Math.min((inside ? bar : Math.max(bar, bottom)) + 40, innerHeight - 1);
+    const element = document.elementFromPoint(innerWidth / 2, y);
     const box = element.getBoundingClientRect();
     const place = { element, y, share: (y - box.top) / box.height };
     if (inside) {
