@@ -9,5 +9,9 @@ import (
 )
 
 func pluginDirectoryInfo(*os.Root) (os.FileInfo, error) {
-	return nil, fmt.Errorf("cannot verify Antigravity plugin directory permissions on %s", runtime.GOOS)
+	return nil, fmt.Errorf("cannot verify plugin directory permissions on %s", runtime.GOOS)
+}
+
+func pluginPathInfo(*os.File, bool) (os.FileInfo, error) {
+	return nil, fmt.Errorf("cannot verify plugin permissions on %s", runtime.GOOS)
 }

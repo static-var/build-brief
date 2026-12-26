@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bytes"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -26,6 +24,9 @@ func openCodeConfig(home, base string) (*pluginDir, error) {
 		return nil, errors.New("expected an absolute OpenCode config directory")
 	}
 	if rel, err := filepath.Rel(home, base); err == nil && filepath.IsLocal(rel) {
+		if err := checkOpenCodePath(home, false); err != nil {
+			return nil, err
+		}
 		return openPluginDir(home, rel)
 	}
 	// A custom config outside the home must also have a trusted path.
@@ -54,11 +55,6 @@ func installOpenCodePlugin(tool DetectedTool, rtkInstalled bool) ([]string, erro
 	defer plugins.root.Close()
 	const name = "build-brief.ts"
 	target := filepath.Join(base, "plugins", name)
-	binary := "build-brief"
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	source := []byte(openCodePluginSource(filepath.Join(base, ".build-brief", binary)))
 	old, err := readOpenCodeFile(plugins, name)
 	if err != nil {
 		return nil, err
@@ -67,10 +63,14 @@ func installOpenCodePlugin(tool DetectedTool, rtkInstalled bool) ([]string, erro
 		return nil, fmt.Errorf("refusing to overwrite a custom plugin at %s", target)
 	}
 
-	if err := installOpenCodeBinary(config, binary, bytes.Equal(old, source)); err != nil {
+	binary, err := hookExecutable()
+	if err != nil {
 		return nil, err
 	}
-	if err := plugins.replace(name, source); err != nil {
+	if err := checkOpenCodePath(binary, true); err != nil {
+		return nil, fmt.Errorf("install build-brief in a trusted directory before enabling OpenCode: %w", err)
+	}
+	if err := plugins.replace(name, []byte(openCodePluginSource(binary))); err != nil {
 		return nil, err
 	}
 	installed := []string{fmt.Sprintf("%s plugin -> %s", tool.Tool.Name, target)}
@@ -104,33 +104,6 @@ func installOpenCodePlugin(tool DetectedTool, rtkInstalled bool) ([]string, erro
 		installed = append(installed, fmt.Sprintf("%s -> %s", tool.Tool.Name, target))
 	}
 	return installed, nil
-}
-
-func installOpenCodeBinary(config *pluginDir, binary string, refresh bool) error {
-	// Keep the installed hook independent of moves and replacements of the original binary.
-	bin, err := config.child(".build-brief")
-	if err != nil {
-		return err
-	}
-	defer bin.root.Close()
-	if !refresh {
-		if _, err := bin.root.Lstat(binary); !errors.Is(err, os.ErrNotExist) {
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("refusing to overwrite an unmanaged executable at %s", filepath.Join(bin.root.Name(), binary))
-		}
-	}
-	path, err := hookExecutable()
-	if err != nil {
-		return err
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	return bin.installFile(binary, file, true)
 }
 
 func readOpenCodeFile(dir *pluginDir, name string) ([]byte, error) {

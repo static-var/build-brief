@@ -1,15 +1,12 @@
 package install
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -110,10 +107,6 @@ func (dir *pluginDir) writeJSON(name string, value any) error {
 
 // Replace the directory entry without opening or truncating an existing link target.
 func (dir *pluginDir) replace(name string, data []byte) error {
-	return dir.installFile(name, bytes.NewReader(data), false)
-}
-
-func (dir *pluginDir) installFile(name string, src io.Reader, executable bool) error {
 	if err := dir.check(); err != nil {
 		return err
 	}
@@ -122,11 +115,7 @@ func (dir *pluginDir) installFile(name string, src io.Reader, executable bool) e
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, src)
-	if err == nil && executable && runtime.GOOS != "windows" {
-		err = f.Chmod(0o700)
-	}
-	if err != nil {
+	if _, err := f.Write(data); err != nil {
 		f.Close()
 		dir.root.Remove(tmp)
 		return err

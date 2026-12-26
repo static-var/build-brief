@@ -37,24 +37,36 @@ func TestOpenCodeInstallProtectsCustomFiles(t *testing.T) {
 	}
 	original := executable
 	t.Cleanup(func() { executable = original })
-	src := filepath.Join(home, "installer")
-	executable = func() (string, error) { return src, nil }
-	name := "build-brief"
+	// A failed installation can leave a helper behind from the two-file installer.
+	// A retry must never overwrite or execute that file.
+	leftover := filepath.Join(config, ".build-brief", "build-brief")
 	if runtime.GOOS == "windows" {
-		name += ".exe"
+		leftover += ".exe"
 	}
-	for _, contents := range []string{"first", "upgrade"} {
-		if err := os.WriteFile(src, []byte(contents), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(leftover), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leftover, []byte("unmanaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"first", "upgrade"} {
+		src := filepath.Join(home, version)
+		if err := os.WriteFile(src, []byte(version), 0700); err != nil {
 			t.Fatal(err)
 		}
+		executable = func() (string, error) { return src, nil }
 		if _, err := installOpenCodePlugin(tool, false); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(src, []byte("replacement"), 0700); err != nil {
+		canonical, err := filepath.EvalSymlinks(src)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := os.ReadFile(filepath.Join(config, ".build-brief", name)); err != nil || string(got) != contents {
-			t.Fatalf("installed hook: %q, %v", got, err)
+		if got, err := os.ReadFile(plugin); err != nil || string(got) != openCodePluginSource(canonical) {
+			t.Fatalf("adapter did not select %s: %v", canonical, err)
+		}
+		if got, err := os.ReadFile(leftover); err != nil || string(got) != "unmanaged" {
+			t.Fatalf("changed residual file: %q, %v", got, err)
 		}
 	}
 	if got, err := os.ReadFile(legacy); err != nil || string(got) != "user plugin" {
@@ -154,5 +166,46 @@ func TestOpenCodeCustomProfileLeavesDefaultAndLegacyAlone(t *testing.T) {
 	install()
 	if _, err := os.Stat(filepath.Join(home, ".opencode", "plugins", "build-brief.ts")); !os.IsNotExist(err) {
 		t.Fatalf("legacy adapter was not migrated: %v", err)
+	}
+}
+
+func TestOpenCodeRefusesReplaceablePaths(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix permissions")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "profiles", "local")
+	dir := filepath.Join(root, "installs", "bin")
+	for _, p := range []string{home, dir} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFakeHome(t, home)
+	orig := executable
+	t.Cleanup(func() { executable = orig })
+	binary := filepath.Join(dir, "build-brief")
+	executable = func() (string, error) { return binary, nil }
+	if err := os.WriteFile(binary, []byte("test"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".config", "opencode")
+	tool := DetectedTool{Tool: Tool{GlobalTargets: []string{filepath.Join(config, "AGENTS.md")}}}
+	for _, unsafe := range []string{filepath.Dir(home), filepath.Dir(dir), binary} {
+		if err := os.Chmod(unsafe, 0777); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := installOpenCodePlugin(tool, false); err == nil {
+			t.Fatalf("accepted writable path %s", unsafe)
+		}
+		if err := os.Chmod(unsafe, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(config, "plugins", "build-brief.ts")); !os.IsNotExist(err) {
+		t.Fatalf("published unsafe adapter: %v", err)
+	}
+	if _, err := installOpenCodePlugin(tool, false); err != nil {
+		t.Fatal(err)
 	}
 }

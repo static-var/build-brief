@@ -9,22 +9,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func pluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
-	info, err := unixPluginDirectoryInfo(root)
-	if err != nil {
-		return nil, err
-	}
-	dir, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
+func checkPluginPermissions(dir *os.File, info os.FileInfo) (os.FileInfo, error) {
 	var fs unix.Statfs_t
 	if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
-		return nil, fmt.Errorf("check plugin filesystem for %s: %w", root.Name(), err)
+		return nil, fmt.Errorf("check plugin filesystem for %s: %w", dir.Name(), err)
 	}
 	if isSMBFilesystem(uint32(fs.Type)) {
-		return nil, fmt.Errorf("cannot verify server permissions for plugin directory %s on SMB", root.Name())
+		return nil, fmt.Errorf("cannot verify server permissions for plugin path %s on SMB", dir.Name())
 	}
 	// NFSv4 allows grants that cannot be verified from Unix mode bits.
 	size, err := unix.Fgetxattr(int(dir.Fd()), "system.nfs4_acl", nil)
@@ -33,11 +24,11 @@ func pluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
 		return info, nil
 	case nil:
 		if size > 0 {
-			return nil, fmt.Errorf("cannot verify the NFSv4 ACL on plugin directory %s", root.Name())
+			return nil, fmt.Errorf("cannot verify the NFSv4 ACL on plugin directory %s", dir.Name())
 		}
 		return info, nil
 	default:
-		return nil, fmt.Errorf("read plugin directory ACL for %s: %w", root.Name(), err)
+		return nil, fmt.Errorf("read plugin ACL for %s: %w", dir.Name(), err)
 	}
 }
 
