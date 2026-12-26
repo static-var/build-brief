@@ -70,7 +70,7 @@ Use `--ci` when a job needs CI behavior; it is never inferred from the environme
 build-brief --ci test
 ```
 
-`--ci` keeps the normal human summary and Gradle exit code. It rejects `--mode raw` with usage exit 2. In GitHub Actions only (`GITHUB_ACTIONS=true`), untrusted human-summary lines neutralize every legacy `##[` opener, including embedded forms, and Unicode-trimmed modern `::` commands, across LF, CRLF, or CR boundaries. Intentional tool annotations remain exact. A failed build adds one generic `::error` annotation; a partial failed summary adds at most one generic `::warning`. Successful builds add none. These annotations use the bounded synthetic tool-level location `build-brief:1`, not a source location. CI runs do not persist gains history, although token metrics are still calculated for the run.
+`--ci` keeps the normal human summary and Gradle exit code. It rejects `--mode raw` with usage exit 2. In GitHub Actions only (`GITHUB_ACTIONS=true`), untrusted human-summary lines neutralize every legacy `##[` opener, including embedded forms, and Unicode-trimmed modern `::` commands, across LF, CRLF, or CR boundaries. Intentional tool annotations remain exact. A failed build adds one generic `::error` annotation; a partial failed summary adds at most one generic `::warning`. Successful builds add none. These annotations use the bounded synthetic tool-level location `build-brief:1`, not a source location. CI runs skip token metrics and do not persist gains history.
 
 Raw logs remain local files. GitHub annotations do not upload them: add a separate artifact-upload step if the workflow needs the raw log after the job.
 
@@ -88,7 +88,7 @@ When test results come from existing JUnit reports, the test summary adds
 `(reused reports)`. Reused reports are scoped to the relevant project and test
 task in standard Gradle output directories.
 
-Report-style Gradle commands keep their report body in the default human output:
+Report-style Gradle commands keep up to 128 report lines in the default human output. Use `--mode raw` for longer reports:
 
 ```text
 $ build-brief gradle :tasks
@@ -117,7 +117,7 @@ Failed tests:
   - GreetingServiceTest > returns fallback message
 Highlights:
   - GreetingServiceTest > returns fallback message: expected:<Hello> but was:<null>
-Raw log: /tmp/build-brief/build-brief-abcd1234.latest.log
+Raw log: /tmp/build-brief/build-brief-abcd1234-1234567890.log
 ```
 
 ## Custom regex matches
@@ -255,8 +255,14 @@ build-brief --install-force
 build-brief --global
 ```
 
+`build-brief --global` supports GitHub Copilot CLI, Claude Code, Codex App & CLI,
+OpenCode, Pi Coding Agent, Gemini CLI, and Antigravity App & CLI (`agy`). It adds
+guidance only to global instruction files that already exist. Run it again after you
+move or upgrade build-brief, because most hooks point to the exact binary that
+installed them.
+
 There is also a checked-in Claude Code hook example at `examples/hooks/claude-code/`.
-The Claude Code, Codex, and Copilot guardrails all run `build-brief hook <agent>`, so they need no extra tools such as Python.
+The Claude Code, Codex, Copilot, and Antigravity hooks all run `build-brief hook <agent>`, so they need no extra tools such as Python.
 For Claude Code, `build-brief --global` now installs a managed local plugin plus
 the usual `CLAUDE.md` guidance when Claude is detected.
 For GitHub Copilot CLI, `build-brief --global` now installs a managed local plugin
@@ -269,12 +275,17 @@ deprecated `codex_hooks` flag if present.
 For OpenCode, `build-brief --global` installs a managed plugin that rewrites
 routine Gradle commands when OpenCode is detected. It also adds the guidance to
 `~/.config/opencode/AGENTS.md` or `~/.opencode/AGENTS.md` if one of them exists.
+Both the desktop app and the CLI are detected. On Windows, commands are rewritten only
+in OpenCode 2 with PowerShell.
 For Pi Coding Agent, `build-brief --global` installs a managed Pi extension when
 Pi is detected. It also adds the guidance to `~/.pi/agent/AGENTS.md` if that file
 exists.
 For Gemini CLI, `build-brief --global` adds the guidance to an existing
 `~/.gemini/GEMINI.md` when Gemini CLI is detected. Gemini CLI has no plugin, so
 create that file before you run `build-brief --global`.
+For Antigravity App & CLI (`agy`), `build-brief --global` installs a managed plugin with
+its own rules and a `run_command` hook. The hook rewrites routine Gradle commands on
+macOS and Linux. On Windows, it blocks them and suggests the build-brief command prefix.
 
 If your agent tool supports `AGENTS.md` or an instructions file, a simple default rule is:
 

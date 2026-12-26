@@ -45,15 +45,26 @@ Why hooks are secondary:
 ## OpenCode
 
 OpenCode is the managed transparent-rewrite integration. `build-brief --global` writes a thin
-plugin that uses OpenCode's `tool.execute.before` hook and delegates rewrite
-decisions to:
+plugin and a private copy of the executable. The plugin supports both OpenCode plugin
+APIs (`create.before` and `tool.execute.before`) and sends the shell command through
+standard input to:
 
 ```bash
-build-brief rewrite "<original shell command>"
+build-brief hook opencode
 ```
 
 That plugin can transparently replace routine Gradle commands before execution,
-including chained commands such as `gradle test && gradle check`.
+including chained commands such as `gradle test && gradle check`. On macOS and Linux it
+supports `sh`, `dash`, `bash`, and `zsh`. On Windows it works only in OpenCode 2 with
+PowerShell and leaves chained commands unchanged.
+
+## Antigravity App & CLI
+
+`build-brief --global` installs a managed plugin with its own rules under
+`~/.gemini/config/plugins/build-brief`. Its `PreToolUse` hook runs
+`build-brief hook antigravity` for `run_command` calls. On macOS and Linux it rewrites routine
+Gradle commands, and Antigravity's normal permission checks still apply. On Windows it
+blocks them and suggests a PowerShell prefix.
 
 ## GitHub Copilot CLI
 
@@ -67,8 +78,7 @@ copilot plugin install <local-plugin-path>
 
 That plugin uses a `preToolUse` hook that runs `build-brief hook copilot` to
 inspect Bash commands, block routine raw Gradle usage including chained segments
-such as `gradle test && gradle check`, and suggest the `build-brief rewrite ...`
-result instead.
+such as `gradle test && gradle check`, and suggest the executable to put in front.
 
 Like Codex and Claude Code, this is a guardrail rather than an in-place command
 rewriter, so the plugin blocks and suggests instead of mutating the original
@@ -96,7 +106,7 @@ cached hooks.
 
 The example hook and the managed Claude plugin both block routine raw Gradle
 commands, including chained segments such as `gradle test && gradle check`, and
-suggest the `build-brief rewrite ...` result instead.
+suggest the executable to put in front.
 
 ## Codex App & CLI
 
@@ -114,7 +124,7 @@ The managed `build-brief --global` Codex App & CLI integration therefore install
 
 That managed hook runs `build-brief hook codex`. It blocks routine raw Gradle
 commands, including chained segments such as `gradle test && gradle check`, and
-suggests the `build-brief rewrite ...` result instead.
+suggests the executable to put in front.
 
 ## Pi Coding Agent
 
