@@ -1536,16 +1536,16 @@ func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportErro
 }
 
 func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error), walk func(string, fs.WalkDirFunc) error) (Artifact, SnapshotEntry, bool) {
+	kind, ok := artifactKind(entry.Name(), entry.IsDir())
+	if !ok {
+		return Artifact{}, SnapshotEntry{}, false
+	}
+
 	info, err := entry.Info()
 	if err != nil {
 		if reportError != nil {
 			reportError(path, err)
 		}
-		return Artifact{}, SnapshotEntry{}, false
-	}
-
-	kind, ok := artifactKind(entry.Name(), entry.IsDir())
-	if !ok {
 		return Artifact{}, SnapshotEntry{}, false
 	}
 
