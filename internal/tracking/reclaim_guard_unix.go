@@ -11,6 +11,7 @@ import (
 )
 
 func lockReclaimGuard(file *os.File, deadline time.Time) error {
+	backoff := initialGuardBackoff
 	for {
 		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -22,7 +23,10 @@ func lockReclaimGuard(file *os.File, deadline time.Time) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("tracking lock reclamation is in progress: %s", file.Name())
 		}
-		time.Sleep(lockPollInterval)
+		time.Sleep(backoff)
+		if backoff < lockPollInterval {
+			backoff = min(backoff*2, lockPollInterval)
+		}
 	}
 }
 

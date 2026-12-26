@@ -9,6 +9,10 @@ import (
 
 const privateTrackingDirMode = 0o700
 
+func replaceTrackingFile(from, to string) error {
+	return renameTrackingFile(from, to)
+}
+
 func ensureTrackingDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if err == nil {

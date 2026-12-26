@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -171,23 +170,8 @@ func RecordRun(record Record) error {
 	}
 
 	return withTrackingLock(path, func() error {
-		records, err := loadRecords(path)
-		if err != nil {
-			return err
-		}
-
 		cutoff := time.Now().AddDate(0, 0, -retentionDays)
-		filtered := records[:0]
-		sanitize := commandLabels(gradle.SanitizeTrackingLine)
-		for _, existing := range records {
-			if existing.Timestamp.After(cutoff) {
-				existing.Command = sanitize(existing.Command)
-				filtered = append(filtered, existing)
-			}
-		}
-
-		filtered = append(filtered, record)
-		return writeRecords(path, filtered)
+		return compactAndAppendRecord(path, record, cutoff)
 	})
 }
 
@@ -196,42 +180,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-
-	records, err := loadRecords(path)
-	if err != nil {
-		return Report{}, err
-	}
-
-	filtered := records[:0]
-	normalize := commandLabels(normalizeHistoricCommand)
-	for _, record := range records {
-		if projectPath != "" && filepath.Clean(record.ProjectPath) != filepath.Clean(projectPath) {
-			continue
-		}
-		if strings.EqualFold(record.Mode, "raw") {
-			continue
-		}
-		record.Command = normalize(record.Command)
-		filtered = append(filtered, record)
-	}
-
-	report := Report{
-		ScopeProject:   projectPath,
-		Summary:        summarize(filtered),
-		recordedPeriod: periodFor(filtered),
-	}
-
-	if history {
-		sort.Slice(filtered, func(i, j int) bool {
-			return filtered[i].Timestamp.After(filtered[j].Timestamp)
-		})
-		if len(filtered) > recentLimit {
-			filtered = filtered[:recentLimit]
-		}
-		report.Recent = slices.Clone(filtered)
-	}
-
-	return report, nil
+	return loadReportStreaming(path, projectPath, history)
 }
 
 func Reset() error {
@@ -487,7 +436,7 @@ func commandLabels(normalize func(string) string) func(string) string {
 		}
 		label := normalize(command)
 		if len(cache) < maxCachedCommands {
-			cache[command] = label
+			cache[strings.Clone(command)] = label
 		}
 		return label
 	}
@@ -544,15 +493,22 @@ func loadRecords(path string) ([]Record, error) {
 	defer file.Close()
 
 	records := make([]Record, 0)
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner := historyScanner(file)
 	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+		rawLine := scanner.Bytes()
+		var record Record
+		if len(rawLine)+1 > maxNewRecordBytes {
+			if err := json.Unmarshal(rawLine, &record); err != nil || !isValidExpandedRecord(rawLine, record) {
+				continue
+			}
+			records = append(records, record)
+			continue
+		}
+		line := bytes.TrimSpace(rawLine)
 		if len(line) == 0 {
 			continue
 		}
 
-		var record Record
 		if err := json.Unmarshal(line, &record); err != nil {
 			continue
 		}
@@ -576,6 +532,8 @@ func withTrackingLock(path string, fn func() error) (err error) {
 
 func acquireLockFile(lockPath string, timeout time.Duration) (*lockHandle, error) {
 	deadline := time.Now().Add(timeout)
+	backoff := initialLockBackoff
+	var nextReclaimCheck time.Time
 	for {
 		guard, err := acquireReclaimGuard(lockPath, deadline)
 		if err != nil {
@@ -602,18 +560,29 @@ func acquireLockFile(lockPath string, timeout time.Duration) (*lockHandle, error
 			return nil, errors.Join(err, guardErr)
 		}
 
-		reclaimed, reclaimErr := reclaimStaleLockUnderGuard(lockPath)
+		now := time.Now()
+		reclaimed := false
+		var reclaimErr error
+		if nextReclaimCheck.IsZero() || !now.Before(nextReclaimCheck) {
+			reclaimed, reclaimErr = reclaimStaleLockUnderGuard(lockPath)
+			nextReclaimCheck = now.Add(reclaimCheckInterval)
+		}
 		guardErr := releaseReclaimGuard(guard)
 		if reclaimErr != nil || guardErr != nil {
 			return nil, errors.Join(reclaimErr, guardErr)
 		}
 		if reclaimed {
+			backoff = initialLockBackoff
+			nextReclaimCheck = time.Time{}
 			continue
 		}
-		if time.Now().After(deadline) {
+		if now.After(deadline) {
 			return nil, fmt.Errorf("tracking file is locked: %s", lockPath)
 		}
-		time.Sleep(lockPollInterval)
+		time.Sleep(backoff)
+		if backoff < lockPollInterval {
+			backoff = min(backoff*2, lockPollInterval)
+		}
 	}
 }
 
@@ -980,7 +949,7 @@ func writeRecords(path string, records []Record) (err error) {
 		return err
 	}
 	closed = true
-	if err := renameTrackingFile(tmpPath, path); err != nil {
+	if err := replaceTrackingFile(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false

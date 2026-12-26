@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -157,63 +158,36 @@ func SanitizeCommandLine(command string) string {
 	return strings.Join(SanitizeArgs(parseCommandLine(command)), " ")
 }
 
-// SanitizeTrackingLine stores new labels in a distinguishable format and replaces
-// ambiguous unversioned labels instead of trying to recover flattened secrets.
+// SanitizeTrackingLine stores the same stable label that reports display.
 func SanitizeTrackingLine(command string) string {
-	if strings.HasPrefix(command, trackingLineVersion) {
-		return trackingLineVersion + SanitizeCommandLine(strings.TrimPrefix(command, trackingLineVersion))
-	}
-	if containsSensitivePropertyFlag(command) && !containsOnlyKnownSafeSensitiveProperties(command) {
-		return trackingLineVersion + redactedLegacyCommand
-	}
-	return trackingLineVersion + SanitizeCommandLine(command)
+	return trackingLineVersion + SanitizeHistoricCommand(command)
 }
 
 // SanitizeHistoricCommand returns a display-safe label from either format.
+// Flattening quoted arguments can expose another flag. If a stored property
+// needs redaction, there is no way to tell where its original value ended.
 func SanitizeHistoricCommand(command string) string {
-	if strings.HasPrefix(command, trackingLineVersion) {
-		return SanitizeCommandLine(strings.TrimPrefix(command, trackingLineVersion))
-	}
-	if containsSensitivePropertyFlag(command) && !containsOnlyKnownSafeSensitiveProperties(command) {
-		return redactedLegacyCommand
-	}
-	return SanitizeCommandLine(command)
-}
-
-func containsOnlyKnownSafeSensitiveProperties(command string) bool {
-	foundSensitiveProperty := false
-	args := parseCommandLine(command)
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "-P" || arg == "-D" || arg == "--project-prop" || arg == "--system-prop":
-			foundSensitiveProperty = true
-			if i+1 >= len(args) || args[i+1] != "<redacted>" {
-				return false
+	label, versioned := strings.CutPrefix(command, trackingLineVersion)
+	for range 8 {
+		args := parseCommandLine(label)
+		safe := SanitizeArgs(args)
+		if !slices.Equal(args, safe) {
+			return redactedLegacyCommand
+		}
+		if !versioned && len(args) > 0 {
+			switch args[len(args)-1] {
+			case "-P", "-D", "--project-prop", "--system-prop":
+				return redactedLegacyCommand
 			}
-			i++
-		case arg == "-P<redacted>" || arg == "-D<redacted>" ||
-			arg == "--project-prop=<redacted>" || arg == "--system-prop=<redacted>":
-			foundSensitiveProperty = true
-		case strings.HasPrefix(arg, "-P") || strings.HasPrefix(arg, "-D") ||
-			strings.HasPrefix(arg, "--project-prop=") || strings.HasPrefix(arg, "--system-prop="):
-			return false
 		}
-	}
-	return foundSensitiveProperty
-}
-
-func containsSensitivePropertyFlag(command string) bool {
-	for _, arg := range parseCommandLine(command) {
-		switch {
-		case arg == "-P", arg == "-D", arg == "--project-prop", arg == "--system-prop":
-			return true
-		case strings.HasPrefix(arg, "-P"), strings.HasPrefix(arg, "-D"),
-			strings.HasPrefix(arg, "--project-prop="), strings.HasPrefix(arg, "--system-prop="):
-			return true
+		next := strings.Join(safe, " ")
+		if next == label {
+			// Only the parsed text is independent of the history scanner buffer.
+			return next
 		}
+		label = next
 	}
-	return false
+	return redactedLegacyCommand
 }
 
 // parseCommandLine only groups shell-style quotes and escaped whitespace; it does not execute a shell.
