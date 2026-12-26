@@ -406,6 +406,8 @@ func TestRunPrintsHelp(t *testing.T) {
 		"Must be used by itself; do not combine it with --install or --install-force.",
 		"including chained `&&`, `||`, and `;` segments.",
 		"Intended for hooks/plugins such as the OpenCode tool.execute.before hook.",
+		"Antigravity (agy)",
+		"build-brief hook <claude|codex|copilot|antigravity|agy>",
 	} {
 		if !strings.Contains(help, expected) {
 			t.Fatalf("expected help to contain %q, got %q", expected, help)
@@ -479,6 +481,7 @@ func TestRunHook(t *testing.T) {
 		{"claude", []string{"hook", "claude"}, `{"tool_name":"Bash","tool_input":{"command":"./gradlew test"}}`, 0, `"permissionDecision":"deny"`, ""},
 		{"codex", []string{"hook", "codex"}, `{"tool_input":{"command":"./gradlew test"}}`, 2, "", "Command text is omitted"},
 		{"copilot", []string{"hook", "copilot"}, `{"toolName":"bash","toolArgs":"{\"command\":\"./gradlew test\"}"}`, 0, `"permissionDecision":"deny"`, ""},
+		{"agy", []string{"hook", "agy"}, `{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hello"}}}`, 0, "{}", ""},
 		{"allow", []string{"hook", "codex"}, `{"tool_input":{"command":"echo hello"}}`, 0, "", ""},
 		{"missing agent", []string{"hook"}, "", 2, "", "hook requires one of:"},
 		{"unknown agent", []string{"hook", "unknown"}, "", 2, "", "hook requires one of:"},
