@@ -213,13 +213,12 @@ func InstallGlobal(selected []DetectedTool) ([]string, []error) {
 					pluginInstalled = true
 				}
 			case hook.OpenCode:
-				target, err := installOpenCodePlugin(tool)
+				files, err := installOpenCodePlugin(tool, rtkInstalled)
+				installed = append(installed, files...)
 				if err != nil {
 					failures = append(failures, fmt.Errorf("%s plugin: %w", tool.Tool.Name, err))
-				} else {
-					installed = append(installed, fmt.Sprintf("%s plugin -> %s", tool.Tool.Name, target))
-					pluginInstalled = true
 				}
+				continue
 			case "codex-cli":
 				target, err := installCodexPlugin(tool)
 				if err != nil {

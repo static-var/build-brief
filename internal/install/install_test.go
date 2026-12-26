@@ -348,6 +348,7 @@ func TestInstallGlobalCreatesOpenCodePluginWithoutAgentsFile(t *testing.T) {
 	})
 
 	dir := t.TempDir()
+	setFakeHome(t, dir)
 	target := filepath.Join(dir, "opencode", "AGENTS.md")
 
 	installed, failures := InstallGlobal([]DetectedTool{
@@ -780,6 +781,7 @@ func TestInstallGlobalUpdatesOpenCodeAgentsAndPlugin(t *testing.T) {
 	})
 
 	dir := t.TempDir()
+	setFakeHome(t, dir)
 	target := filepath.Join(dir, "opencode", "AGENTS.md")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
