@@ -4,7 +4,7 @@
 
 This file holds the content of https://bb.staticvar.dev/ in plain text, so you can read it without loading the page. Example from build-brief 0.3.0: one Android build printed 475 lines (about 7,300 tokens). build-brief printed 7 lines (about 70 tokens). Small builds have less to cut.
 
-## Use it
+### Use it
 
 Put `build-brief` in front of the Gradle command:
 
@@ -24,7 +24,7 @@ If you are a coding agent:
 - `WARNING: reducer summary partial for: ...` means the summary may leave something out. Check the raw log.
 - Reports such as `tasks` and `dependencies` keep up to 128 lines. Use `--mode raw` for longer ones. It prints everything once the build has finished.
 
-## Install
+### Install
 
 macOS or Linux with Homebrew:
 
@@ -49,7 +49,7 @@ cd build-brief
 go build -o build-brief ./cmd/build-brief
 ```
 
-## Set up AI tools
+### Set up AI tools
 
 `build-brief --global` lists the supported tools it finds and asks which ones to set up. It changes the user's global configuration, so ask the user before you run it. Run it again after build-brief is moved or upgraded, because most hooks point to the exact copy that installed them.
 
@@ -69,7 +69,7 @@ go build -o build-brief ./cmd/build-brief
 - `build-brief --install` adds instructions to the `AGENTS.md` in the current folder. `--install-force` creates the file if needed.
 - `build-brief rewrite '<shell command>'` prints the command with build-brief added.
 
-## Options
+### Options
 
 - `--log-dir PATH` or `BUILD_BRIEF_LOG_DIR`: folder for full logs. The default is a `build-brief` folder in the system's temporary folder. The last 20 logs of each project are kept.
 - `--project-dir PATH` or `BUILD_BRIEF_PROJECT_DIR`: the project to run in.
@@ -78,12 +78,12 @@ go build -o build-brief ./cmd/build-brief
 - `--mode human` (default) or `--mode raw`.
 - `--ci`: for CI jobs. It is never turned on by itself, skips the gains history and cannot be combined with `--mode raw`. In GitHub Actions, a failed build adds one error annotation, and an incomplete failure summary adds one warning.
 
-## Other commands
+### Other commands
 
 - `build-brief doctor` checks the project folder, config, wrapper and install. It does not run Gradle or change files.
 - `build-brief gains` shows estimated tokens saved, as characters divided by four. Add `--project`, `--history` or `--format json`. Gains history is a local file and no gains data is transmitted. Entries older than 90 days are pruned when the next tracked run is recorded, so inactive history may remain until then. `build-brief gains --reset` clears it.
 
-## Keep links from the log
+### Keep links from the log
 
 Name patterns in `.build-brief.json`. Matching text appears in the summary under "Custom matches". build-brief uses the first 64 rules and keeps up to 8 unique matches for each.
 
@@ -98,7 +98,7 @@ Name patterns in `.build-brief.json`. Matching text appears in the summary under
 }
 ```
 
-## Limits
+### Limits
 
 - Gradle only. Maven, Bazel and sbt are not supported.
 - `--daemon` and `--no-daemon` are removed, so Gradle's default daemon behavior applies. `--daemon-mode` is unsupported.
