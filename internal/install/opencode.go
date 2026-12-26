@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 //go:embed opencode.ts
@@ -22,13 +23,15 @@ func openCodePluginSource(binary string) string {
 }
 
 func openCodeConfig(home, base string) (*pluginDir, error) {
-	if !filepath.IsAbs(base) {
-		return nil, errors.New("expected an absolute OpenCode config directory")
+	if !utf8.ValidString(base) || !filepath.IsAbs(base) {
+		return nil, errors.New("expected an absolute UTF-8 OpenCode config directory")
 	}
 	if rel, err := filepath.Rel(home, base); err == nil && filepath.IsLocal(rel) {
-		if err := checkOpenCodePath(home, false); err != nil {
+		dir, err := openCheckedOpenCodePath(home, false)
+		if err != nil {
 			return nil, err
 		}
+		defer dir.Close()
 		return openPluginDir(home, rel)
 	}
 	// A custom config outside the home must also have a trusted path.
@@ -65,14 +68,7 @@ func installOpenCodePlugin(tool DetectedTool, rtkInstalled bool) ([]string, erro
 		return nil, fmt.Errorf("refusing to overwrite a custom plugin at %s", target)
 	}
 
-	binary, err := hookExecutable()
-	if err != nil {
-		return nil, err
-	}
-	if err := checkOpenCodePath(binary, true); err != nil {
-		return nil, fmt.Errorf("install build-brief in a trusted directory before enabling OpenCode: %w", err)
-	}
-	if err := plugins.replace(name, []byte(openCodePluginSource(binary))); err != nil {
+	if err := publishOpenCodePlugin(config, plugins, base, name, old); err != nil {
 		return nil, err
 	}
 	installed := []string{fmt.Sprintf("%s plugin -> %s", tool.Tool.Name, target)}

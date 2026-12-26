@@ -347,7 +347,7 @@ func TestInstallGlobalCreatesOpenCodePluginWithoutAgentsFile(t *testing.T) {
 		runRTKHelp = original
 	})
 
-	dir := t.TempDir()
+	dir := openCodeTestHome(t)
 	setFakeHome(t, dir)
 	target := filepath.Join(dir, "opencode", "AGENTS.md")
 
@@ -780,7 +780,7 @@ func TestInstallGlobalUpdatesOpenCodeAgentsAndPlugin(t *testing.T) {
 		runRTKHelp = original
 	})
 
-	dir := t.TempDir()
+	dir := openCodeTestHome(t)
 	setFakeHome(t, dir)
 	target := filepath.Join(dir, "opencode", "AGENTS.md")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
