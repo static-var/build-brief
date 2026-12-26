@@ -1266,16 +1266,25 @@ func addEnrichmentWarning(summary *Summary, warnings *boundedStringCollector, me
 	}
 }
 
+func (selection *junitReportSelection) add(path string) {
+	selection.discovered++
+	if len(selection.files) < maxJUnitReportFiles {
+		selection.files = append(selection.files, path)
+	} else {
+		selection.truncated = true
+	}
+}
+
 // findJUnitReportFiles evaluates freshness while walking, before applying the
 // report cap. Thus stale reports neither consume report capacity nor create
 // incomplete-scan metadata. Its candidate-work bound applies only to paths
 // that could be JUnit reports, so unrelated project entries cannot hide later
 // module reports.
 func findJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool) junitReportSelection {
-	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil)
+	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil, nil)
 }
 
-func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool) junitReportSelection {
+func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
 	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
 	threshold := startedAt.Add(-junitTimeSkew)
 	candidates := 0
@@ -1304,15 +1313,13 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 					return nil
 				}
 				if info.ModTime().Before(threshold) {
+					if onStale != nil && selection.discovered == 0 {
+						onStale(path)
+					}
 					return nil
 				}
 			}
-			selection.discovered++
-			if len(selection.files) < maxJUnitReportFiles {
-				selection.files = append(selection.files, path)
-			} else {
-				selection.truncated = true
-			}
+			selection.add(path)
 			return nil
 		}
 		if entry.IsDir() && artifacts.ShouldSkipDir(entry) {
@@ -1333,11 +1340,21 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 
 	var matchesScope func(string) bool
 	if invocation.hasTaskEvents {
-		matchesScope = func(path string) bool {
-			return matchesJUnitTaskScope(projectDir, path, invocation.activeTasks.values, invocation.ExcludedTasks)
+		matchesScope = junitScopeMatcher(projectDir, invocation.activeTasks.values, invocation.ExcludedTasks)
+	}
+	// Cached tasks are a subset of active tasks. Keep a bounded fallback
+	// during the fresh scan, and discard it on any fresh result or scan error.
+	reusedReports := junitReportSelection{reused: true}
+	var onStale func(string)
+	if allowFallback {
+		matches := reusedJUnitScope(projectDir, invocation)
+		onStale = func(path string) {
+			if matches(path) {
+				reusedReports.add(path)
+			}
 		}
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope)
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1359,24 +1376,40 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 	if len(selection.files) > 0 || !allowFallback || selection.truncated || selection.walkTruncated || selection.errorCount > 0 {
 		return selection
 	}
-	return findReusedJUnitReportFiles(projectDir, startedAt, invocation)
+	return reusedReports
 }
 
 // Reused reports need both a project and task match: their timestamps cannot
 // establish that they belong to this invocation.
-func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
+func reusedJUnitScope(projectDir string, invocation semanticInvocation) func(string) bool {
 	selectors := invocation.TaskSelectors
 	if invocation.hasTaskEvents {
 		selectors = invocation.cachedTasks.values
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, func(path string) bool {
-		return matchesJUnitTaskScope(projectDir, path, selectors, invocation.ExcludedTasks)
-	})
+	return junitScopeMatcher(projectDir, selectors, invocation.ExcludedTasks)
+}
+
+func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
 	selection.reused = true
 	if invocation.hasTaskEvents && invocation.cachedTasks.truncated {
 		selection.truncated = true
 	}
 	return selection
+}
+
+// WalkDir visits sibling reports together. They share the same project and task.
+func junitScopeMatcher(projectDir string, selectors, excludedTasks []string) func(string) bool {
+	var lastDir string
+	var matched bool
+	return func(path string) bool {
+		dir, _ := filepath.Split(path)
+		if dir != lastDir {
+			matched = matchesJUnitTaskScope(projectDir, path, selectors, excludedTasks)
+			lastDir = dir
+		}
+		return matched
+	}
 }
 
 func matchesJUnitTaskScope(projectDir, path string, selectors, excludedTasks []string) bool {
