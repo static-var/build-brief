@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"build-brief/internal/artifacts"
+	"build-brief/internal/fsutil"
 	"build-brief/internal/gradle"
 )
 
@@ -328,7 +329,7 @@ func finalizeRawLogFile(path string) (string, error) {
 }
 
 func pruneProjectRawLogs(logDir, projectDir, keepPath string) error {
-	entries, err := os.ReadDir(logDir)
+	entries, err := fsutil.ReadDirUnsorted(logDir)
 	if err != nil {
 		return err
 	}
@@ -339,7 +340,7 @@ func pruneProjectRawLogs(logDir, projectDir, keepPath string) error {
 		modTime time.Time
 	}
 
-	candidates := make([]candidate, 0, len(entries))
+	candidates := make([]candidate, 0, min(len(entries), maxProjectRawLogs+1))
 	currentIncluded := false
 	for _, entry := range entries {
 		name := entry.Name()

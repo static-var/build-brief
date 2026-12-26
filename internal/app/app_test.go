@@ -406,6 +406,8 @@ func TestRunPrintsHelp(t *testing.T) {
 		"Must be used by itself; do not combine it with --install or --install-force.",
 		"including chained `&&`, `||`, and `;` segments.",
 		"Intended for hooks/plugins such as the OpenCode tool.execute.before hook.",
+		"Antigravity (agy)",
+		"build-brief hook <claude|codex|copilot|antigravity|agy>",
 	} {
 		if !strings.Contains(help, expected) {
 			t.Fatalf("expected help to contain %q, got %q", expected, help)
@@ -479,6 +481,7 @@ func TestRunHook(t *testing.T) {
 		{"claude", []string{"hook", "claude"}, `{"tool_name":"Bash","tool_input":{"command":"./gradlew test"}}`, 0, `"permissionDecision":"deny"`, ""},
 		{"codex", []string{"hook", "codex"}, `{"tool_input":{"command":"./gradlew test"}}`, 2, "", "Command text is omitted"},
 		{"copilot", []string{"hook", "copilot"}, `{"toolName":"bash","toolArgs":"{\"command\":\"./gradlew test\"}"}`, 0, `"permissionDecision":"deny"`, ""},
+		{"agy", []string{"hook", "agy"}, `{"toolCall":{"name":"run_command","args":{"CommandLine":"echo hello"}}}`, 0, "{}", ""},
 		{"allow", []string{"hook", "codex"}, `{"tool_input":{"command":"echo hello"}}`, 0, "", ""},
 		{"missing agent", []string{"hook"}, "", 2, "", "hook requires one of:"},
 		{"unknown agent", []string{"hook", "unknown"}, "", 2, "", "hook requires one of:"},
@@ -778,7 +781,6 @@ func TestRunPreservesNonzeroGradleExitCodeWhenLogPruningFails(t *testing.T) {
 }
 
 func TestRunContinuesAfterTokenEstimationFailureOnSuccess(t *testing.T) {
-	setAppTrackingEnv(t)
 	failRawTokenEstimation(t)
 
 	projectDir := t.TempDir()
@@ -812,7 +814,6 @@ func TestRunContinuesAfterTokenEstimationFailureOnSuccess(t *testing.T) {
 }
 
 func TestRunContinuesAfterTokenEstimationFailureOnGradleFailure(t *testing.T) {
-	setAppTrackingEnv(t)
 	failRawTokenEstimation(t)
 
 	projectDir := t.TempDir()
@@ -859,8 +860,10 @@ func failRawTokenEstimation(t *testing.T) {
 func setAppTrackingEnv(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
+	configDir := filepath.Join(home, ".config")
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("AppData", configDir)
 }
 
 func readLastTrackedRecord(t *testing.T) tracking.Record {
@@ -906,6 +909,7 @@ func assertPruningWarning(t *testing.T, stderr string) {
 
 func appGradleCommand(t *testing.T, stdout, stderr string, exitCode int) string {
 	t.Helper()
+	setAppTrackingEnv(t)
 	originalRunGradle := runGradle
 	runGradle = func(ctx context.Context, command gradle.Command, logDir string, opts runner.Options) (runner.Result, error) {
 		command.Args = []string{"-test.run=TestAppGradleHelper$"}
@@ -935,6 +939,43 @@ func TestAppGradleHelper(t *testing.T) {
 		os.Exit(1)
 	}
 	os.Exit(exitCode)
+}
+
+func TestRawOutputAndTokenCountReadTheWholeLog(t *testing.T) {
+	log := strings.Repeat("w: café 🌍\n", 10000)
+	path := writeAppRawLog(t, log)
+	var output bytes.Buffer
+	count, tokenErr, renderErr := renderRawAndCountTokens(&output, path)
+	if tokenErr != nil || renderErr != nil || count != tracking.EstimateTokens(log) || output.String() != log {
+		t.Fatalf("got %d tokens and %d bytes, count error %v, output error %v", count, output.Len(), tokenErr, renderErr)
+	}
+}
+
+func TestRunRawModeReportsUnavailableMetricsWithSharedWriter(t *testing.T) {
+	originalEstimate := estimateReaderTokens
+	estimateReaderTokens = func(io.Reader) (int, error) { return 0, io.ErrUnexpectedEOF }
+	t.Cleanup(func() { estimateReaderTokens = originalEstimate })
+	const log = "raw output 🌍\n"
+	stubAppRunResult(t, runner.Result{ExitCode: 9, RawLogPath: writeAppRawLog(t, log)})
+	var record tracking.Record
+	original := recordRun
+	recordRun = func(r tracking.Record) error {
+		record = r
+		return nil
+	}
+	t.Cleanup(func() { recordRun = original })
+
+	var output bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--mode", "raw", "--project-dir", t.TempDir(), "--gradle", os.Args[0], "test",
+	}, strings.NewReader(""), &output, &output)
+	if code != 9 || !strings.HasPrefix(output.String(), log+"build-brief: warning: estimate raw tokens:") {
+		t.Fatalf("raw output or warning lost: exit %d, output %q", code, output.String())
+	}
+	if record.Mode != "raw" || record.Success {
+		t.Fatalf("expected a failed raw run, got %+v", record)
+	}
+	assertZeroTokenMetrics(t, record)
 }
 
 func TestRunRawModeStreamsOutput(t *testing.T) {
@@ -1216,7 +1257,6 @@ const invalidAppConfig = `{
 
 func runAppBuild(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	setAppTrackingEnv(t)
 	scriptPath := appGradleCommand(t, "External result https://example.test/result\nBUILD SUCCESSFUL in 1s\n", "", 0)
 	args = append(args, "--gradle", scriptPath, "test")
 

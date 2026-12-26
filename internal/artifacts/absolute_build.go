@@ -123,7 +123,11 @@ func (c *artifactCollector) buildLinkParents(rel string) (buildParents, error) {
 	}
 	for name := range strings.SplitSeq(module, string(filepath.Separator)) {
 		info, _, err := parents[len(parents)-1].lookup(name)
-		if err != nil || !info.IsDir() || isBuildRedirect(info) {
+		if err != nil {
+			parents.close()
+			return nil, err
+		}
+		if !info.IsDir() || isBuildRedirect(info) {
 			parents.close()
 			return nil, fs.ErrPermission
 		}

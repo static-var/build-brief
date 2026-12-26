@@ -188,6 +188,14 @@ func InstallGlobal(selected []DetectedTool) ([]string, []error) {
 		pluginInstalled := false
 		if tool.Tool.SupportsPlugin {
 			switch tool.Tool.ID {
+			case hook.Antigravity:
+				if err := installAntigravityPlugin(tool, rtkInstalled); err != nil {
+					failures = append(failures, fmt.Errorf("%s plugin: %w", tool.Tool.Name, err))
+				} else {
+					installed = append(installed, fmt.Sprintf("%s plugin -> %s", tool.Tool.Name, tool.PreferredTarget))
+				}
+				// The plugin bundles its own rules. Leave Gemini's shared instructions alone.
+				continue
 			case "copilot-cli":
 				target, err := installCopilotPlugin(tool)
 				if err != nil {
@@ -365,6 +373,9 @@ func interactiveTerminalFiles(in io.Reader, out io.Writer) (*os.File, *os.File, 
 
 func selectionDisplay(tool DetectedTool) (string, string) {
 	hookLabel := toolModeLabel(tool.Tool)
+	if tool.Tool.ID == hook.Antigravity {
+		return hookLabel, "includes a run_command hook"
+	}
 	status := "global file missing (build-brief will not create it)"
 	if fileExists(tool.PreferredTarget) {
 		status = "existing global file"
@@ -623,6 +634,19 @@ func knownTools() ([]Tool, error) {
 			GlobalTargets:    []string{filepath.Join(home, ".gemini", "GEMINI.md")},
 			LocalInstruction: []string{"GEMINI.md", "AGENTS.md"},
 		},
+		{
+			ID:       hook.Antigravity,
+			Name:     "Antigravity App & CLI (agy)",
+			Binaries: []string{hook.Agy, hook.Antigravity},
+			DetectionPaths: []string{
+				filepath.Join(home, ".gemini", "antigravity"),
+				filepath.Join(home, ".gemini", "antigravity-cli"),
+				filepath.Join(home, ".gemini", "antigravity-ide"),
+				filepath.Join(configDir, "Antigravity"),
+			},
+			GlobalTargets:  []string{filepath.Join(home, ".gemini", "config", "plugins", "build-brief")},
+			SupportsPlugin: true,
+		},
 	}, nil
 }
 
@@ -722,6 +746,11 @@ func globalInstructions(tool Tool, rtkInstalled bool) string {
 
 func pluginGuidance(tool Tool) []string {
 	switch tool.ID {
+	case hook.Antigravity:
+		return []string{
+			"- The Antigravity `PreToolUse` hook rewrites routine Gradle commands in `run_command` on macOS and Linux. Normal permission checks still apply.",
+			"- On Windows, the hook blocks these commands. Use the suggested executable with the original arguments.",
+		}
 	case "copilot-cli":
 		return []string{
 			"- The managed GitHub Copilot CLI plugin installs a local plugin bundle and registers it with `copilot plugin install`.",
@@ -1222,10 +1251,11 @@ func hookExecutable() (string, error) {
 
 func hookCommand(binary, agent string) (string, error) {
 	if runtime.GOOS == "windows" {
+		// Antigravity and Codex both run command hooks through cmd.exe.
 		// Codex adds the outer cmd.exe /c quotes and preserves the executable's inner pair.
 		// https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/hooks/src/engine/command_runner.rs#L469-L471
 		if strings.ContainsAny(binary, "%!") {
-			return "", fmt.Errorf("Codex hook cannot use an executable path containing %% or !: %s", binary)
+			return "", fmt.Errorf("%s hook cannot use an executable path containing %% or !: %s", agent, binary)
 		}
 	} else {
 		binary = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(binary)

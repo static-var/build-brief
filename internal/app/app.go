@@ -5,9 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"build-brief/internal/config"
@@ -38,12 +40,13 @@ type Options struct {
 }
 
 var (
-	currentDir         = os.Getwd
-	estimateFileTokens = tracking.EstimateFileTokens
-	runGradle          = runner.RunWithOptions
-	renderSummaryFn    = renderSummary
-	recordRun          = tracking.RecordRun
-	detectGlobalTools  = install.DetectGlobalTools
+	currentDir           = os.Getwd
+	estimateFileTokens   = tracking.EstimateFileTokens
+	estimateReaderTokens = tracking.EstimateReaderTokens
+	runGradle            = runner.RunWithOptions
+	renderSummaryFn      = renderSummary
+	recordRun            = tracking.RecordRun
+	detectGlobalTools    = install.DetectGlobalTools
 )
 
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -156,19 +159,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 
-	rawTokens := 0 // Token fields are ints; zero represents unavailable metrics.
-	tokenMetricsAvailable := true
-	if estimated, err := estimateFileTokens(runResult.RawLogPath); err != nil {
-		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", err)
-		tokenMetricsAvailable = false
+	var rawTokens int
+	var tokenErr, renderErr error
+	if opts.Mode == "raw" {
+		rawTokens, tokenErr, renderErr = renderRawAndCountTokens(stdout, runResult.RawLogPath)
 	} else {
-		rawTokens = estimated
+		rawTokens, tokenErr = estimateFileTokens(runResult.RawLogPath)
+	}
+	tokenMetricsAvailable := tokenErr == nil
+	if tokenErr != nil {
+		fmt.Fprintf(stderr, "build-brief: warning: estimate raw tokens: %v; continuing with zero token metrics\n", tokenErr)
+		rawTokens = 0
 	}
 
 	switch opts.Mode {
 	case "raw":
-		if err := output.RenderRaw(stdout, runResult.RawLogPath); err != nil {
-			fmt.Fprintf(stderr, "build-brief: render raw output: %v\n", err)
+		if renderErr != nil {
+			fmt.Fprintf(stderr, "build-brief: render raw output: %v\n", renderErr)
 			return wrapperFailureExitCode(runResult.ExitCode)
 		}
 		if !opts.CI {
@@ -235,6 +242,23 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	return runResult.ExitCode
+}
+
+func renderRawAndCountTokens(stdout io.Writer, path string) (tokens int, tokenErr, renderErr error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err, err
+	}
+	defer file.Close()
+
+	// Count the same capture even if pruning removes its name. ReadAt leaves the output offset alone.
+	var count sync.WaitGroup
+	count.Go(func() {
+		tokens, tokenErr = estimateReaderTokens(io.NewSectionReader(file, 0, math.MaxInt64))
+	})
+	_, renderErr = io.Copy(stdout, file)
+	count.Wait()
+	return
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer) int {
@@ -552,7 +576,7 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "  build-brief gains [--project] [--history] [--format text|json]")
 	fmt.Fprintln(w, "  build-brief gains --reset")
 	fmt.Fprintln(w, "  build-brief rewrite <shell command>")
-	fmt.Fprintln(w, "  build-brief hook <claude|codex|copilot>")
+	fmt.Fprintf(w, "  build-brief hook <%s>\n", strings.Join(hook.Agents(), "|"))
 	fmt.Fprintln(w, "  build-brief doctor [doctor flags]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Core flags:")
@@ -607,7 +631,7 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "      Must be used by itself; do not combine it with --install or --install-force.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Supported global tool registry:")
-	fmt.Fprintln(w, "  GitHub Copilot CLI, Claude Code, Codex App & CLI, OpenCode, Pi Coding Agent, Gemini CLI")
+	fmt.Fprintln(w, "  GitHub Copilot CLI, Claude Code, Codex App & CLI, OpenCode, Pi Coding Agent, Gemini CLI, Antigravity (agy)")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Doctor command:")
 	fmt.Fprintln(w, "  build-brief doctor")
@@ -621,8 +645,9 @@ func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "      Intended for hooks/plugins such as the OpenCode tool.execute.before hook.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Hook command:")
-	fmt.Fprintln(w, "  build-brief hook <claude|codex|copilot>")
-	fmt.Fprintln(w, "      Reads an agent PreToolUse hook payload on stdin and blocks routine Gradle commands with the build-brief replacement.")
+	fmt.Fprintf(w, "  build-brief hook <%s>\n", strings.Join(hook.Agents(), "|"))
+	fmt.Fprintln(w, "      Reads a PreToolUse payload on stdin. Antigravity rewrites routine Gradle commands on macOS and Linux.")
+	fmt.Fprintln(w, "      Other agents and Antigravity on Windows block routine Gradle commands and suggest a replacement.")
 	fmt.Fprintln(w, "      Used by the plugins that --global installs; other commands and unreadable payloads are allowed.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Gains command:")

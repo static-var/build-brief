@@ -2,6 +2,7 @@ package reducer
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 const (
 	logReadBufferSize   = 64 * 1024
 	maxReducerLineBytes = 1 << 20
+	initialLineCapacity = 4 * 1024
 )
 
 var (
@@ -320,6 +322,7 @@ type artifactHintCollector struct {
 	hints         []string
 	seen          map[string]struct{}
 	retainedBytes int
+	worst         int // index of the lowest-ranked hint, or -1 when unknown
 	metadata      ArtifactHintScanMetadata
 }
 
@@ -327,6 +330,7 @@ func newArtifactHintCollector() *artifactHintCollector {
 	return &artifactHintCollector{
 		hints: make([]string, 0, maxArtifactHints),
 		seen:  make(map[string]struct{}, maxArtifactHints),
+		worst: -1,
 	}
 }
 
@@ -357,13 +361,8 @@ func (c *artifactHintCollector) add(hint string) {
 		return
 	}
 
-	worst := 0
-	for i := 1; i < len(c.hints); i++ {
-		if artifactHintLess(c.hints[worst], c.hints[i]) {
-			worst = i
-		}
-	}
-	if len(c.hints) == 0 || !artifactHintLess(hint, c.hints[worst]) {
+	worst := c.worstIndex()
+	if worst < 0 || !artifactHintLess(hint, c.hints[worst]) {
 		c.metadata.Truncated = true
 		return
 	}
@@ -376,7 +375,21 @@ func (c *artifactHintCollector) add(hint string) {
 	c.retain(worst, hint)
 }
 
+func (c *artifactHintCollector) worstIndex() int {
+	if c.worst >= 0 || len(c.hints) == 0 {
+		return c.worst
+	}
+	c.worst = 0
+	for i := 1; i < len(c.hints); i++ {
+		if artifactHintLess(c.hints[c.worst], c.hints[i]) {
+			c.worst = i
+		}
+	}
+	return c.worst
+}
+
 func (c *artifactHintCollector) retain(index int, hint string) {
+	c.worst = -1
 	if index == len(c.hints) {
 		c.hints = append(c.hints, hint)
 	} else {
@@ -494,11 +507,46 @@ type junitTestSuite struct {
 }
 
 type junitTestCase struct {
-	Name      string        `xml:"name,attr"`
-	ClassName string        `xml:"classname,attr"`
-	Failure   *junitFailure `xml:"failure"`
-	Error     *junitFailure `xml:"error"`
-	Skipped   *struct{}     `xml:"skipped"`
+	Name, ClassName string
+	Failure, Error  *junitFailure
+	Skipped         bool
+}
+
+// Decode the common passing case without reflecting over every attribute.
+func (tc *junitTestCase) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	for _, attr := range start.Attr {
+		switch attr.Name.Local {
+		case "name":
+			tc.Name = attr.Value
+		case "classname":
+			tc.ClassName = attr.Value
+		}
+	}
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch child := token.(type) {
+		case xml.EndElement:
+			return nil
+		case xml.StartElement:
+			switch child.Name.Local {
+			case "failure":
+				err = d.DecodeElement(&tc.Failure, &child)
+			case "error":
+				err = d.DecodeElement(&tc.Error, &child)
+			default:
+				if child.Name.Local == "skipped" {
+					tc.Skipped = true
+				}
+				err = d.Skip()
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
 }
 
 type junitFailure struct {
@@ -554,7 +602,7 @@ func Reduce(command gradle.Command, result runner.Result) (Summary, error) {
 // the reducer still receives all ordinary lines, including long compiler
 // lines up to maxReducerLineBytes.
 func readLogLines(reader *bufio.Reader, visit func([]byte, bool, int64) error) error {
-	line := make([]byte, 0, maxReducerLineBytes)
+	line := make([]byte, 0, initialLineCapacity)
 	lineBytes := int64(0)
 	truncated := false
 	for {
@@ -692,22 +740,17 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		if text == "" {
 			return nil
 		}
-		diagnosticEvidence.collect(text)
+		lower := strings.ToLower(text)
+		diagnosticEvidence.collect(text, lower)
 		invocation.observeTask(text)
 
-		switch {
-		case taskFailurePattern.MatchString(text):
-			matches := taskFailurePattern.FindStringSubmatch(text)
-			failedTasks.add(matches[1])
-		case taskExecutionPattern.MatchString(text):
-			matches := taskExecutionPattern.FindStringSubmatch(text)
-			failedTasks.add(matches[1])
-		case testFailurePattern.MatchString(text):
-			matches := testFailurePattern.FindStringSubmatch(text)
-			failedTests.add(matches[1] + " > " + matches[2])
+		if task, ok := failedTask(text); ok {
+			failedTasks.add(task)
+		} else if test, ok := failedTest(text); ok {
+			failedTests.add(test)
 		}
 
-		if isWarningLine(text) {
+		if isWarningLine(lower) {
 			summary.WarningCount++
 			warnings.add(text)
 		}
@@ -724,11 +767,11 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 			important.add(text)
 		}
 
-		if isGeneratedOutputLocationLine(text) {
+		if isGeneratedOutputLocationLine(text, lower) {
 			important.add(text)
 		}
 
-		isBuildScanMarker := isBuildScanMarkerLine(text)
+		isBuildScanMarker := isBuildScanMarkerLine(lower)
 		if isBuildScanMarker || captureBuildScanURLRemaining > 0 {
 			foundBuildScanURL := scanBuildScanURLs(text, buildScanURLs)
 			if isBuildScanMarker {
@@ -747,8 +790,8 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		if status, ok := configCacheStatus(text); ok {
 			summary.ConfigCacheStatus = strings.Clone(status)
 		}
-		if m := configCacheReportPattern.FindStringSubmatch(text); m != nil {
-			summary.ConfigCacheReportURL = strings.Clone(m[1])
+		if url, ok := configCacheReportURL(text); ok {
+			summary.ConfigCacheReportURL = strings.Clone(url)
 		}
 		if isConfigCacheProblemSummary(text) {
 			configCacheProblems.add(text)
@@ -772,13 +815,13 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		// regexp positions live; the collector owns the bounded retained state
 		// and reports exact observed/omitted counts without sacrificing late
 		// high-priority hints.
-		artifacts.ScanHints(text, 0, 0, func(raw string) {
-			artifactHintCollector.add(raw)
-		})
+		if artifacts.MayContainHint(lower) {
+			artifacts.ScanHints(text, 0, 0, artifactHintCollector.add)
+		}
 
 		if opensContextCapture(text) {
 			captureContextRemaining = contextCaptureLines
-		} else if captureContextRemaining > 0 && shouldCaptureContextLine(text) {
+		} else if captureContextRemaining > 0 && shouldCaptureContextLine(text, lower) {
 			important.add(text)
 			captureContextRemaining--
 		}
@@ -1094,8 +1137,10 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 	passedCount := 0
 	failedCount := 0
+	var buffer bytes.Buffer
+	var suite junitTestSuite
 	for _, path := range selection.files {
-		content, truncated, err := readJUnitReport(path)
+		content, truncated, err := readJUnitReport(path, &buffer)
 		if err != nil {
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
@@ -1106,8 +1151,11 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			continue
 		}
 
-		var suite junitTestSuite
+		clear(suite.TestCases)
+		suite.TestCases = suite.TestCases[:0]
 		if err := xml.Unmarshal(content, &suite); err != nil {
+			// An incomplete testcase can leave fields beyond the decoded length.
+			suite = junitTestSuite{}
 			addJUnitScanError(metadata, projectDir, path, err)
 			continue
 		}
@@ -1118,7 +1166,7 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 			if failure == nil {
 				failure = testCase.Error
 			}
-			if failure == nil && testCase.Skipped != nil {
+			if failure == nil && testCase.Skipped {
 				metadata.SkippedTests++
 				continue
 			}
@@ -1156,21 +1204,33 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 	}
 }
 
-func readJUnitReport(path string) ([]byte, bool, error) {
-	file, err := os.Open(path)
+func readJUnitReport(path string, buffer *bytes.Buffer) ([]byte, bool, error) {
+	// Open without waiting for a writer, then check the actual target of any symlink.
+	file, err := os.OpenFile(path, os.O_RDONLY|reportNonblock, 0)
 	if err != nil {
 		return nil, false, err
 	}
 	defer file.Close()
-
-	content, err := io.ReadAll(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
+	info, err := file.Stat()
 	if err != nil {
 		return nil, false, err
 	}
-	if len(content) > maxJUnitFileBytes {
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("expected a regular JUnit report file")
+	}
+
+	buffer.Reset()
+	if buffer.Cap() == 0 && info.Size() > 0 {
+		buffer.Grow(int(min(info.Size(), int64(maxJUnitFileBytes)+1)) + bytes.MinRead)
+	}
+	_, err = buffer.ReadFrom(io.LimitReader(file, int64(maxJUnitFileBytes)+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if buffer.Len() > maxJUnitFileBytes {
 		return nil, true, nil
 	}
-	return content, false, nil
+	return buffer.Bytes(), false, nil
 }
 
 func addJUnitScanError(metadata *JUnitScanMetadata, projectDir, path string, err error) {
@@ -1246,16 +1306,25 @@ func addEnrichmentWarning(summary *Summary, warnings *boundedStringCollector, me
 	}
 }
 
+func (selection *junitReportSelection) add(path string) {
+	selection.discovered++
+	if len(selection.files) < maxJUnitReportFiles {
+		selection.files = append(selection.files, path)
+	} else {
+		selection.truncated = true
+	}
+}
+
 // findJUnitReportFiles evaluates freshness while walking, before applying the
 // report cap. Thus stale reports neither consume report capacity nor create
 // incomplete-scan metadata. Its candidate-work bound applies only to paths
 // that could be JUnit reports, so unrelated project entries cannot hide later
 // module reports.
 func findJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool) junitReportSelection {
-	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil)
+	return findScopedJUnitReportFiles(projectDir, startedAt, freshOnly, nil, nil)
 }
 
-func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool) junitReportSelection {
+func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnly bool, matchesScope func(string) bool, onStale func(string)) junitReportSelection {
 	selection := junitReportSelection{files: make([]string, 0, maxJUnitReportFiles)}
 	threshold := startedAt.Add(-junitTimeSkew)
 	candidates := 0
@@ -1276,7 +1345,7 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 				return fs.SkipAll
 			}
 			if freshOnly {
-				// readJUnitReport uses os.Open, which follows symlinks. Stat gives
+				// readJUnitReport follows symlinks. Stat gives
 				// freshness the same target metadata and surfaces broken links.
 				info, err := os.Stat(path)
 				if err != nil {
@@ -1284,15 +1353,13 @@ func findScopedJUnitReportFiles(projectDir string, startedAt time.Time, freshOnl
 					return nil
 				}
 				if info.ModTime().Before(threshold) {
+					if onStale != nil && selection.discovered == 0 {
+						onStale(path)
+					}
 					return nil
 				}
 			}
-			selection.discovered++
-			if len(selection.files) < maxJUnitReportFiles {
-				selection.files = append(selection.files, path)
-			} else {
-				selection.truncated = true
-			}
+			selection.add(path)
 			return nil
 		}
 		if entry.IsDir() && artifacts.ShouldSkipDir(entry) {
@@ -1313,11 +1380,21 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 
 	var matchesScope func(string) bool
 	if invocation.hasTaskEvents {
-		matchesScope = func(path string) bool {
-			return matchesJUnitTaskScope(projectDir, path, invocation.activeTasks.values, invocation.ExcludedTasks)
+		matchesScope = junitScopeMatcher(projectDir, invocation.activeTasks.values, invocation.ExcludedTasks)
+	}
+	// Cached tasks are a subset of active tasks. Keep a bounded fallback
+	// during the fresh scan, and discard it on any fresh result or scan error.
+	reusedReports := junitReportSelection{reused: true}
+	var onStale func(string)
+	if allowFallback {
+		matches := reusedJUnitScope(projectDir, invocation)
+		onStale = func(path string) {
+			if matches(path) {
+				reusedReports.add(path)
+			}
 		}
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope)
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, true, matchesScope, onStale)
 	if invocation.hasTaskEvents {
 		reused := 0
 		for _, path := range selection.files {
@@ -1339,24 +1416,40 @@ func selectJUnitReportFiles(projectDir string, startedAt time.Time, allowFallbac
 	if len(selection.files) > 0 || !allowFallback || selection.truncated || selection.walkTruncated || selection.errorCount > 0 {
 		return selection
 	}
-	return findReusedJUnitReportFiles(projectDir, startedAt, invocation)
+	return reusedReports
 }
 
 // Reused reports need both a project and task match: their timestamps cannot
 // establish that they belong to this invocation.
-func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
+func reusedJUnitScope(projectDir string, invocation semanticInvocation) func(string) bool {
 	selectors := invocation.TaskSelectors
 	if invocation.hasTaskEvents {
 		selectors = invocation.cachedTasks.values
 	}
-	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, func(path string) bool {
-		return matchesJUnitTaskScope(projectDir, path, selectors, invocation.ExcludedTasks)
-	})
+	return junitScopeMatcher(projectDir, selectors, invocation.ExcludedTasks)
+}
+
+func findReusedJUnitReportFiles(projectDir string, startedAt time.Time, invocation semanticInvocation) junitReportSelection {
+	selection := findScopedJUnitReportFiles(projectDir, startedAt, false, reusedJUnitScope(projectDir, invocation), nil)
 	selection.reused = true
 	if invocation.hasTaskEvents && invocation.cachedTasks.truncated {
 		selection.truncated = true
 	}
 	return selection
+}
+
+// WalkDir visits sibling reports together. They share the same project and task.
+func junitScopeMatcher(projectDir string, selectors, excludedTasks []string) func(string) bool {
+	var lastDir string
+	var matched bool
+	return func(path string) bool {
+		dir, _ := filepath.Split(path)
+		if dir != lastDir {
+			matched = matchesJUnitTaskScope(projectDir, path, selectors, excludedTasks)
+			lastDir = dir
+		}
+		return matched
+	}
 }
 
 func matchesJUnitTaskScope(projectDir, path string, selectors, excludedTasks []string) bool {
@@ -1446,8 +1539,7 @@ func isBuildScanURL(value string) bool {
 	return strings.Contains(lower, "/s/")
 }
 
-func isBuildScanMarkerLine(text string) bool {
-	lower := strings.ToLower(text)
+func isBuildScanMarkerLine(lower string) bool {
 	if strings.Contains(lower, "build scan") {
 		switch {
 		case strings.Contains(lower, "publishing"),
@@ -1465,6 +1557,9 @@ func isBuildScanMarkerLine(text string) bool {
 }
 
 func configCacheStatus(text string) (string, bool) {
+	if !strings.HasPrefix(text, "Configuration cache entry ") {
+		return "", false
+	}
 	m := configCacheStatusPattern.FindStringSubmatch(text)
 	if m == nil {
 		return "", false
@@ -1472,16 +1567,53 @@ func configCacheStatus(text string) (string, bool) {
 	return m[1], true
 }
 
+func configCacheReportURL(text string) (string, bool) {
+	if !strings.HasPrefix(text, "See the complete report at ") {
+		return "", false
+	}
+	m := configCacheReportPattern.FindStringSubmatch(text)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
 func isConfigCacheProblemSummary(text string) bool {
-	return configCacheProblemSummaryPattern.MatchString(text)
+	return strings.Contains(text, " the configuration cache") && configCacheProblemSummaryPattern.MatchString(text)
 }
 
 func isConfigCacheProblemDetail(text string) bool {
 	return strings.HasPrefix(text, "- ")
 }
 
-func isWarningLine(text string) bool {
-	lower := strings.ToLower(text)
+// failedTask and failedTest check literal parts of their patterns first, so
+// ordinary lines never reach the regexp engine.
+func failedTask(text string) (string, bool) {
+	var m []string
+	if strings.HasPrefix(text, "> Task ") && strings.HasSuffix(text, " FAILED") {
+		m = taskFailurePattern.FindStringSubmatch(text)
+	}
+	if m == nil && strings.Contains(text, "Execution failed for task '") {
+		m = taskExecutionPattern.FindStringSubmatch(text)
+	}
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+func failedTest(text string) (string, bool) {
+	if !strings.HasSuffix(text, " FAILED") {
+		return "", false
+	}
+	m := testFailurePattern.FindStringSubmatch(text)
+	if m == nil {
+		return "", false
+	}
+	return m[1] + " > " + m[2], true
+}
+
+func isWarningLine(lower string) bool {
 	switch {
 	case strings.HasPrefix(lower, "warning:"):
 		return true
@@ -1497,6 +1629,12 @@ func isWarningLine(text string) bool {
 }
 
 func isImportantLine(text string) bool {
+	if _, ok := failedTask(text); ok {
+		return true
+	}
+	if _, ok := failedTest(text); ok {
+		return true
+	}
 	switch {
 	case strings.HasPrefix(text, "FAILURE:"):
 		return true
@@ -1509,12 +1647,6 @@ func isImportantLine(text string) bool {
 	case strings.HasPrefix(text, "BUILD SUCCESSFUL"):
 		return true
 	case strings.HasPrefix(text, "BUILD FAILED"):
-		return true
-	case taskFailurePattern.MatchString(text):
-		return true
-	case taskExecutionPattern.MatchString(text):
-		return true
-	case testFailurePattern.MatchString(text):
 		return true
 	case opensCompilerContext(text):
 		return true
@@ -1531,7 +1663,7 @@ func opensContextCapture(text string) bool {
 
 func opensCompilerContext(text string) bool {
 	switch {
-	case sourceErrorPattern.MatchString(text):
+	case strings.Contains(text, ": error: ") && sourceErrorPattern.MatchString(text):
 		return true
 	case strings.HasPrefix(text, "e: ") && (strings.Contains(text, ".kt:") || strings.Contains(text, ".kts:")):
 		return true
@@ -1627,8 +1759,8 @@ func isJUnitReportPath(path, fileName string) bool {
 	return strings.Contains(path, "/build/test-results/")
 }
 
-func shouldCaptureContextLine(text string) bool {
-	if text == "" || isWarningLine(text) {
+func shouldCaptureContextLine(text, lower string) bool {
+	if text == "" || isWarningLine(lower) {
 		return false
 	}
 	return !opensContextCapture(text)
@@ -1687,14 +1819,16 @@ func shouldPreserveReportLine(text string) bool {
 	}
 }
 
-func isGeneratedOutputLocationLine(text string) bool {
-	lower := strings.ToLower(text)
+func isGeneratedOutputLocationLine(text, lower string) bool {
 	return strings.Contains(lower, " written to: ") &&
 		(strings.Contains(text, "/") || strings.Contains(text, `\`))
 }
 
 func normalizeLine(text string) string {
-	return strings.TrimSpace(ansiPattern.ReplaceAllString(text, ""))
+	if strings.IndexByte(text, '\x1b') >= 0 {
+		text = ansiPattern.ReplaceAllString(text, "")
+	}
+	return strings.TrimSpace(text)
 }
 
 func formatDuration(duration time.Duration) string {
