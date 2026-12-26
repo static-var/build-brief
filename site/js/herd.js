@@ -1,6 +1,7 @@
 // Elephants walking across a plain, drawn in letters. Each one carries its letters with it.
 import { LETTER, buildProgram, colorOf, fitCanvas, glyphIndex, uploadLetters } from "./gl.js";
 import { loadImage, rowText } from "./log.js";
+import { keepPlaying } from "./motion.js";
 
 const FONT = '"Spline Sans Mono"';
 const SHEET = { cols: 8, rows: 6 }; // walk.webp holds one full stride
@@ -84,11 +85,12 @@ function uploadWalk(gl, image) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
 }
 
-export async function startHerd(root, calm) {
+export async function startHerd(root) {
   const canvas = root.querySelector("canvas");
-  const [walk] = await Promise.all([loadImage("../img/walk.webp"), document.fonts.load(`500 40px ${FONT}`)]);
+  const pause = root.querySelector(".pause");
   const gl = canvas.getContext("webgl2", { alpha: true, antialias: false, premultipliedAlpha: true });
   if (!gl) return;
+  const [walk] = await Promise.all([loadImage("../img/walk.webp"), document.fonts.load(`500 40px ${FONT}`)]);
 
   const u = buildProgram(gl, VERTEX, FRAGMENT, ["view", "box", "grid", "frame", "line", "ink", "paper", "atlas", "words", "walk"]);
   gl.uniform3fv(u.ink, colorOf(root, "--ink"));
@@ -162,29 +164,51 @@ export async function startHerd(root, calm) {
   }
 
   let seconds = 0;
-  let last = 0;
-  let visible = false;
-  function tick(now) {
-    if (!visible) return;
-    seconds += Math.min(now - last, 50) / 1000;
-    last = now;
-    draw(seconds);
-    requestAnimationFrame(tick);
-  }
+  let paused = false;
 
-  build();
-  draw(0);
-  root.classList.add("live");
-  new ResizeObserver(() => {
+  function play() {
+    let last = 0;
+    let visible = false;
+    let frame = 0;
+    const tick = (now) => {
+      seconds += Math.min(now - last, 50) / 1000;
+      last = now;
+      draw(seconds);
+      frame = requestAnimationFrame(tick);
+    };
+    const update = () => {
+      cancelAnimationFrame(frame);
+      if (!visible || paused) return;
+      last = performance.now();
+      frame = requestAnimationFrame(tick);
+    };
+    const seen = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      update();
+    });
+    const sized = new ResizeObserver(() => {
+      build();
+      draw(seconds);
+    });
+    root.classList.add("live");
     build();
     draw(seconds);
-  }).observe(root);
-  if (calm) return;
-  new IntersectionObserver(([entry]) => {
-    const was = visible;
-    visible = entry.isIntersecting;
-    if (!visible || was) return;
-    last = performance.now();
-    requestAnimationFrame(tick);
-  }).observe(root);
+    seen.observe(root);
+    sized.observe(root);
+    pause.hidden = false;
+    pause.onclick = () => {
+      paused = !paused;
+      pause.textContent = paused ? "Play animation" : "Pause animation";
+      update();
+    };
+    return () => {
+      cancelAnimationFrame(frame);
+      seen.disconnect();
+      sized.disconnect();
+      root.classList.remove("live");
+      pause.hidden = true;
+    };
+  }
+
+  keepPlaying(canvas, () => true, play);
 }

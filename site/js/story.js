@@ -2,10 +2,13 @@
 import { BASELINE, colorOf, glyphIndex } from "./gl.js";
 import { loadImage, readTones, rowText } from "./log.js";
 import { KIND, Mosaic, STRIDE } from "./mosaic.js";
+import { keepPlaying } from "./motion.js";
 
 const FONT = '"Spline Sans Mono"';
 const LINE = 1.62; // cell height for a cell width of 1
 const EYE = [0.467, 0.25];
+const SEAM = 80; // the next section's block edge covers this much of the stage
+const REST = 5000; // stop drawing this long after the last scroll or pointer move
 
 const clamp = (x) => Math.min(1, Math.max(0, x));
 const part = (p, a, b) => clamp((p - a) / (b - a));
@@ -90,7 +93,6 @@ export async function startStory(root) {
     shadow: colorOf(root, "--glow"),
   });
   if (!mosaic) return;
-  root.classList.add("live");
 
   const shots = ["opening", "close", "result"].map((name) => root.querySelector(`.${name}`));
   const [opening, close, result] = shots;
@@ -153,75 +155,126 @@ export async function startStory(root) {
     };
   }
 
-  const pointer = [-999, -999, 0];
-  let push = 0;
-  stage.addEventListener("pointermove", (event) => {
-    if (event.pointerType !== "mouse") return;
-    const r = stage.getBoundingClientRect();
-    pointer[0] = event.clientX - r.left;
-    pointer[1] = event.clientY - r.top;
-    push = 1;
-  });
-  stage.addEventListener("pointerleave", () => (push = 0));
-
   const measure = () => {
     const travel = root.offsetHeight - stage.offsetHeight;
     const top = parseFloat(getComputedStyle(stage).top) || 0;
     return clamp((top - root.getBoundingClientRect().top) / travel);
   };
+  // Hidden words stay readable for screen readers. Only the button leaves the tab order.
   const show = (element, amount) => {
     element.style.opacity = amount;
-    element.style.visibility = amount > 0.01 ? "visible" : "hidden";
+    element.classList.toggle("away", amount < 0.01);
   };
 
-  let progress = measure();
-  let last = performance.now();
-  let visible = true;
-  let frame = 0;
+  function play() {
+    root.classList.add("live");
+    build();
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    const pointer = [-999, -999, 0];
+    let push = 0;
+    let progress = measure();
+    let last = performance.now();
+    let started = last;
+    let rest = last + REST;
+    let visible = true;
+    let frame = 0;
 
-  function render(now) {
-    const step = Math.min(64, now - last);
-    last = now;
-    progress += (measure() - progress) * (1 - Math.exp(-step / 70));
-    pointer[2] += (push * (1 - part(progress, 0.05, 0.16)) - pointer[2]) * (1 - Math.exp(-step / 160));
+    function render(now) {
+      const step = Math.min(64, now - last);
+      last = now;
+      const target = measure();
+      progress += (target - progress) * (1 - Math.exp(-step / 70));
+      if (Math.abs(target - progress) < 0.0002) progress = target;
+      else rest = now + REST;
+      pointer[2] += (push * (1 - part(progress, 0.05, 0.16)) - pointer[2]) * (1 - Math.exp(-step / 160));
 
-    const dive = ease(part(progress, 0.05, 0.34));
-    const back = ease(part(progress, 0.5, 0.78));
-    const camera = dive - back;
-    const near = clamp(camera * 2.2);
-    const handoff = part(progress, 0.89, 0.92);
-    mosaic.draw({
-      cell: scene.cell,
-      focus: scene.focus,
-      aim: scene.focus.map((v, i) => v + (scene.centre[i] - v) * near),
-      zoom: Math.exp(Math.log(scene.zoom) * camera),
-      morph: part(progress, 0.5, 0.87),
-      time: now / 1000,
-      scan: ((now / 1000) * 26) % (scene.rows * 2.4),
-      handoff,
-      pointer,
-    });
-    show(opening, 1 - part(progress, 0.03, 0.12));
-    show(close, part(progress, 0.27, 0.33) * (1 - part(progress, 0.49, 0.54)));
-    show(result, part(progress, 0.74, 0.86));
-    brief.style.opacity = part(progress, 0.87, 0.89);
-    frame = visible ? requestAnimationFrame(render) : 0;
-  }
+      const dive = ease(part(progress, 0.05, 0.34));
+      const back = ease(part(progress, 0.5, 0.78));
+      const camera = dive - back;
+      const near = clamp(camera * 2.2);
+      const handoff = part(progress, 0.89, 0.92);
+      mosaic.draw({
+        cell: scene.cell,
+        focus: scene.focus,
+        aim: scene.focus.map((v, i) => v + (scene.centre[i] - v) * near),
+        zoom: Math.exp(Math.log(scene.zoom) * camera),
+        morph: part(progress, 0.5, 0.87),
+        time: now / 1000,
+        scan: ((now - started) / 1000) * 26 - 4,
+        handoff,
+        pointer,
+      });
+      show(opening, 1 - part(progress, 0.03, 0.12));
+      show(close, part(progress, 0.27, 0.33) * (1 - part(progress, 0.49, 0.54)));
+      show(result, part(progress, 0.74, 0.86));
+      brief.style.opacity = part(progress, 0.87, 0.89);
+      frame = visible && now < rest ? requestAnimationFrame(render) : 0;
+    }
 
-  new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting;
-    if (visible && !frame) {
-      last = performance.now();
+    function wake() {
+      const now = performance.now();
+      if (!frame && now > rest + REST) started = now; // let the light pass over the letters again
+      rest = now + REST;
+      if (frame || !visible) return;
+      last = now;
       frame = requestAnimationFrame(render);
     }
-  }).observe(stage);
 
-  let size = "";
-  new ResizeObserver(() => {
-    const next = `${stage.clientWidth}x${stage.clientHeight}`;
-    if (next !== size) build();
-    size = next;
-  }).observe(stage);
-  build();
-  frame = requestAnimationFrame(render);
+    addEventListener("scroll", wake, { signal, passive: true });
+    stage.addEventListener("pointerleave", () => (push = 0), { signal });
+    stage.addEventListener(
+      "pointermove",
+      (event) => {
+        if (event.pointerType !== "mouse") return;
+        const r = stage.getBoundingClientRect();
+        pointer[0] = event.clientX - r.left;
+        pointer[1] = event.clientY - r.top;
+        push = 1;
+        wake();
+      },
+      { signal }
+    );
+    const seen = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible) wake();
+    });
+    seen.observe(stage);
+    let size = `${stage.clientWidth}x${stage.clientHeight}`;
+    const sized = new ResizeObserver(() => {
+      const next = `${stage.clientWidth}x${stage.clientHeight}`;
+      if (next === size) return;
+      size = next;
+      build();
+      wake();
+    });
+    sized.observe(stage);
+    frame = requestAnimationFrame(render);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      visible = false;
+      listeners.abort();
+      seen.disconnect();
+      sized.disconnect();
+      root.classList.remove("live");
+      for (const shot of shots) {
+        shot.classList.remove("away");
+        shot.style.opacity = "";
+      }
+      brief.style.opacity = "";
+    };
+  }
+
+  // The moving version pins one screen, so everything it shows must fit on that screen.
+  function fits() {
+    const live = root.classList.contains("live");
+    root.classList.add("live");
+    const lowest = Math.max(brief.getBoundingClientRect().bottom, file.getBoundingClientRect().bottom);
+    const room = innerHeight >= 480 && stage.getBoundingClientRect().bottom - lowest >= SEAM;
+    if (!live) root.classList.remove("live");
+    return room;
+  }
+
+  keepPlaying(canvas, fits, play);
 }

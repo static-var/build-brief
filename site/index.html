@@ -11,7 +11,8 @@
   <link rel="canonical" href="https://bb.staticvar.dev/">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="img/touch-icon.png">
-  <link rel="alternate" href="llms.txt" type="text/plain" title="This page as plain text for AI agents">
+  <link rel="describedby" href="/llms.txt" type="text/markdown">
+  <link rel="alternate" href="/llms.txt" type="text/markdown" title="This page as Markdown">
 
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="build-brief">
@@ -103,7 +104,7 @@
       </div>
       <div class="result-picture">
         <img class="calf" src="img/calf-letters.webp" width="800" height="562" alt="A small elephant calf, drawn with the same letters, walking on top of the short summary" loading="lazy">
-        <pre class="brief" tabindex="0" aria-label="build-brief output"><b class="ok">BUILD SUCCESSFUL in 3s</b>
+        <pre class="brief"><b class="ok">BUILD SUCCESSFUL in 3s</b>
 Artifacts scan: 1 discovered, 1 reported, 0 skipped
 Configuration cache entry reused.
 Artifacts:
@@ -120,13 +121,13 @@ Compilation outputs omitted:
     <h2>Read both versions of the same build.</h2>
     <p>Three real builds, run with build-brief 0.3.0. Pick one and compare what Gradle printed with what you would read.</p>
   </div>
-  <div class="tabs" role="tablist" aria-label="Recorded builds">
+  <div class="tabs" role="tablist" hidden aria-label="Recorded builds">
     <button role="tab" id="tab-android" aria-controls="build-android" aria-selected="true">Android app</button>
     <button role="tab" id="tab-tests" aria-controls="build-tests" aria-selected="false" tabindex="-1">Failing tests</button>
     <button role="tab" id="tab-spring" aria-controls="build-spring" aria-selected="false" tabindex="-1">Spring Boot</button>
   </div>
 
-  <article class="build" id="build-android" role="tabpanel" aria-labelledby="tab-android">
+  <div class="build" id="build-android" role="tabpanel" aria-labelledby="tab-android">
     <p class="command"><code>build-brief ./gradlew :androidApp:clean :androidApp:assembleDebug</code></p>
     <div class="ticks many" aria-hidden="true"><i style="--n:475"></i><i style="--n:475;--keep:7"></i></div>
     <div class="pair">
@@ -177,9 +178,9 @@ Compilation outputs omitted:
       </figure>
     </div>
     <p class="note">The app is the multi-module version of <a href="https://github.com/static-var/vlr-gg">static-var/vlr-gg</a>. 444 of Gradle’s lines are left out here. The brief is complete.</p>
-  </article>
+  </div>
 
-  <article class="build" id="build-tests" role="tabpanel" aria-labelledby="tab-tests">
+  <div class="build" id="build-tests" role="tabpanel" aria-labelledby="tab-tests">
     <p class="command"><code>build-brief test</code></p>
     <div class="ticks" aria-hidden="true"><i style="--n:35"></i><i style="--n:35;--keep:21"></i></div>
     <div class="pair">
@@ -247,9 +248,9 @@ Raw log: /tmp/build-brief/build-brief-aa433b0f-3687921778.log</pre>
       </figure>
     </div>
     <p class="note">A small JUnit project from the build-brief repository with tests that fail on purpose. When a build fails, you get more detail. Only the long file paths are shortened here.</p>
-  </article>
+  </div>
 
-  <article class="build" id="build-spring" role="tabpanel" aria-labelledby="tab-spring">
+  <div class="build" id="build-spring" role="tabpanel" aria-labelledby="tab-spring">
     <p class="command"><code>build-brief clean build</code></p>
     <div class="ticks" aria-hidden="true"><i style="--n:27"></i><i style="--n:27;--keep:13"></i></div>
     <div class="pair">
@@ -301,7 +302,7 @@ Compilation outputs omitted:
       </figure>
     </div>
     <p class="note">A one-module Spring Boot project. Small builds have less to cut, so the difference is smaller. Only the long file path is shortened here.</p>
-  </article>
+  </div>
 </section>
 
 <section class="how" id="how">
@@ -368,7 +369,7 @@ Evidence:
     <p>Every line of build output fills your agent’s context window. The Android log above is about 7,300 tokens. The brief is about 70. That estimate is characters divided by four.</p>
   </div>
   <div class="agent-setup">
-    <div class="copyline"><code>build-brief --global</code><button type="button" data-copy="build-brief --global">Copy command</button></div>
+    <div class="copyline"><code>build-brief --global</code><button type="button" hidden data-copy="build-brief --global">Copy command</button></div>
     <p>It lists the AI tools it finds on your machine, and you choose which ones to set up. If a tool already has a global instruction file, build-brief adds its instructions there too. For one project, run <code>build-brief --install</code> in the folder with your <code>AGENTS.md</code>.</p>
   </div>
   <p class="again"><b>Run it again after an upgrade.</b> Most hooks point to the exact copy of build-brief that installed them. After you move or upgrade it, for example with Homebrew, run <code>build-brief --global</code> once more.</p>
@@ -386,16 +387,15 @@ Evidence:
     </tbody>
   </table>
   <p class="note">Rewritten: the command is changed before it runs. Redirected: the hook stops the plain command and tells the agent to run it with build-brief.</p>
-  <div class="rewrite">
-    <h3>See what a command turns into</h3>
-    <div class="picks" role="radiogroup" aria-label="Command the agent typed">
-      <label><input type="radio" name="typed" value="build-brief ./gradlew test" checked><code>./gradlew test</code></label>
-      <label><input type="radio" name="typed" value="build-brief gradle test &amp;&amp; build-brief gradle check"><code>gradle test &amp;&amp; gradle check</code></label>
-      <label><input type="radio" name="typed" value="cd app &amp;&amp; build-brief ./gradlew lint"><code>cd app &amp;&amp; ./gradlew lint</code></label>
-      <label><input type="radio" name="typed" value="git status"><code>git status</code></label>
-    </div>
-    <p class="rewritten"><output><code>build-brief ./gradlew test</code></output></p>
-    <p class="note">These are real results from <code>build-brief rewrite</code> on macOS. Pipelines such as <code>gradle test | tail</code> are left alone. On Windows, command chains are too.</p>
+  <div class="turns">
+    <h3>What a command turns into</h3>
+    <dl>
+      <div><dt><code>./gradlew test</code></dt><dd><code><mark>build-brief</mark> ./gradlew test</code></dd></div>
+      <div><dt><code>gradle test &amp;&amp; gradle check</code></dt><dd><code><mark>build-brief</mark> gradle test &amp;&amp; <mark>build-brief</mark> gradle check</code></dd></div>
+      <div><dt><code>cd app &amp;&amp; ./gradlew lint</code></dt><dd><code>cd app &amp;&amp; <mark>build-brief</mark> ./gradlew lint</code></dd></div>
+      <div><dt><code>gradle test | tail</code></dt><dd><code>gradle test | tail</code></dd></div>
+    </dl>
+    <p class="note">These are real results from <code>build-brief rewrite</code> on macOS. Pipelines are left alone. On Windows, command chains are too.</p>
   </div>
 </section>
 
@@ -410,7 +410,7 @@ Evidence:
   </figure>
   <div class="gains-detail">
     <div>
-      <div class="copyline"><code>build-brief gains</code><button type="button" data-copy="build-brief gains">Copy command</button></div>
+      <div class="copyline"><code>build-brief gains</code><button type="button" hidden data-copy="build-brief gains">Copy command</button></div>
       <p>See your own numbers, in total or for one project. The history is a file on your machine, and no gains data is transmitted. Entries older than 90 days are pruned when the next tracked run is recorded, so inactive history may remain until then. To clear it, run <code>build-brief gains --reset</code>.</p>
     </div>
     <table>
@@ -431,7 +431,7 @@ Evidence:
     <p>One small binary for macOS, Linux and Windows. On Windows, use a <a href="https://github.com/static-var/build-brief/releases/latest">release archive</a>. Building from source needs Go 1.26.1 or later.</p>
   </div>
   <div class="ways">
-    <div class="tabs" role="tablist" aria-label="Ways to install">
+    <div class="tabs" role="tablist" hidden aria-label="Ways to install">
       <button role="tab" id="tab-brew" aria-controls="way-brew" aria-selected="true">Homebrew</button>
       <button role="tab" id="tab-curl" aria-controls="way-curl" aria-selected="false" tabindex="-1">curl</button>
       <button role="tab" id="tab-wget" aria-controls="way-wget" aria-selected="false" tabindex="-1">wget</button>
@@ -440,22 +440,22 @@ Evidence:
     <div class="way" id="way-brew" role="tabpanel" aria-labelledby="tab-brew">
       <pre tabindex="0">brew tap static-var/tap
 brew install static-var/tap/build-brief</pre>
-      <button type="button" class="button" data-copy-from="way-brew">Copy commands</button>
+      <button type="button" class="button" hidden data-copy-from="way-brew">Copy commands</button>
     </div>
     <div class="way" id="way-curl" role="tabpanel" aria-labelledby="tab-curl">
       <pre tabindex="0">curl -fsSL https://bb.staticvar.dev/install.sh | bash</pre>
-      <button type="button" class="button" data-copy-from="way-curl">Copy command</button>
+      <button type="button" class="button" hidden data-copy-from="way-curl">Copy command</button>
     </div>
     <div class="way" id="way-wget" role="tabpanel" aria-labelledby="tab-wget">
       <pre tabindex="0">wget -qO- https://bb.staticvar.dev/install.sh | bash</pre>
-      <button type="button" class="button" data-copy-from="way-wget">Copy command</button>
+      <button type="button" class="button" hidden data-copy-from="way-wget">Copy command</button>
     </div>
     <div class="way" id="way-go" role="tabpanel" aria-labelledby="tab-go">
       <pre tabindex="0">git clone https://github.com/static-var/build-brief.git
 cd build-brief
 go build -o build-brief ./cmd/build-brief
 mv build-brief /usr/local/bin/</pre>
-      <button type="button" class="button" data-copy-from="way-go">Copy commands</button>
+      <button type="button" class="button" hidden data-copy-from="way-go">Copy commands</button>
     </div>
   </div>
 </section>
@@ -465,7 +465,7 @@ mv build-brief /usr/local/bin/</pre>
   <div class="row">
     <div>
       <h3>Turn on CI mode yourself</h3>
-      <p>Add <code>--ci</code>. build-brief never guesses it from the environment. You get the same summary and exit code, and the run is left out of your gains history. In GitHub Actions, a failed build also adds one error annotation, and an incomplete summary adds one warning. <code>--ci</code> cannot be combined with <code>--mode raw</code>. The log file stays on the runner, so upload it as an artifact if you need it later.</p>
+      <p>Add <code>--ci</code>. build-brief never guesses it from the environment. You get the same summary and exit code, and the run is left out of your gains history. In GitHub Actions, a failed build also adds one error annotation, and an incomplete failure summary adds one warning. <code>--ci</code> cannot be combined with <code>--mode raw</code>. The log file stays on the runner, so upload it as an artifact if you need it later.</p>
     </div>
     <pre tabindex="0">build-brief --ci test</pre>
   </div>
@@ -573,8 +573,9 @@ Result: healthy with warnings</pre>
     </nav>
   </div>
   <div class="herd" data-herd="3">
-    <img src="img/herd.webp" width="1440" height="460" alt="Three elephants walking home across a plain made of log text" loading="lazy">
+    <img src="img/herd.webp" width="1440" height="520" alt="Three elephants walking home across a plain made of log text" loading="lazy">
     <canvas aria-hidden="true"></canvas>
+    <button type="button" class="pause" hidden>Pause animation</button>
   </div>
   <p class="credits">Walking elephants: drawn from Eadweard Muybridge’s <a href="https://commons.wikimedia.org/wiki/File:Elephant_walking_(rbm-QP301M8-1887-732).jpg">Animal Locomotion, plate 732</a>, 1887. <a href="https://wordpress.org/photos/photo/14969c52a7/">Bull</a> and <a href="https://www.rawpixel.com/image/6038338/photo-image-public-domain-nature-baby">calf</a> photos: CC0.</p>
 </footer>

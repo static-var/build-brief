@@ -1,10 +1,22 @@
 import { startHerd } from "./herd.js";
+import { whenMotionAllowed } from "./motion.js";
 import { startStory } from "./story.js";
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const story = document.querySelector(".story");
-if (story && !calm && innerHeight >= 480) startStory(story);
-for (const herd of document.querySelectorAll(".herd")) startHerd(herd, calm);
+if (story) whenMotionAllowed(() => startStory(story));
+
+// The elephants load when they are about a screen away.
+const near = new IntersectionObserver(
+  (entries) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      near.unobserve(target);
+      whenMotionAllowed(() => startHerd(target));
+    }
+  },
+  { rootMargin: "900px 0px" }
+);
+for (const herd of document.querySelectorAll(".herd")) near.observe(herd);
 
 for (const list of document.querySelectorAll("[role=tablist]")) {
   const tabs = [...list.querySelectorAll("[role=tab]")];
@@ -30,10 +42,12 @@ for (const list of document.querySelectorAll("[role=tablist]")) {
     tab.focus();
   });
   choose(tabs[0]);
+  list.hidden = false;
 }
 
 for (const button of document.querySelectorAll("[data-copy], [data-copy-from]")) {
   const label = button.textContent;
+  button.hidden = false;
   let timer;
   button.addEventListener("click", async () => {
     const source = button.dataset.copy ?? document.querySelector(`#${button.dataset.copyFrom} pre`).textContent;
@@ -48,11 +62,6 @@ for (const button of document.querySelectorAll("[data-copy], [data-copy-from]"))
     timer = setTimeout(() => (button.textContent = label), 1800);
   });
 }
-
-const rewrite = document.querySelector(".rewrite");
-rewrite?.addEventListener("change", ({ target }) => {
-  rewrite.querySelector("output code").textContent = target.value;
-});
 
 const menu = document.querySelector(".menu");
 menu?.addEventListener("click", (event) => {

@@ -34,6 +34,7 @@ export function buildProgram(gl, vertex, fragment, uniforms) {
     gl.attachShader(program, shader);
   }
   gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "WebGL program did not link");
   gl.useProgram(program);
   return Object.fromEntries(uniforms.map((name) => [name, gl.getUniformLocation(program, name)]));
 }
