@@ -49,7 +49,23 @@ jobs:
 
       - name: Run Go tests
         if: ${{ !matrix.race }}
-        run: go test ./...
+        run: go test -skip '^TestOpenCodeWindowsShellSelection$' ./...
+
+      - name: Set up Node for the OpenCode adapter
+        if: runner.os == 'Windows'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Test the OpenCode adapter in Windows PowerShell and pwsh
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BUILD_BRIEF_REQUIRE_OPENCODE_WINDOWS: '1'
+        run: |
+          Get-Command -Name powershell.exe,pwsh.exe -CommandType Application -ErrorAction Stop
+          go test -count=1 -v -run '^TestOpenCodeWindowsShellSelection$' ./internal/install
 
   quality:
     name: Quality checks

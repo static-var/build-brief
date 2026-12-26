@@ -31,7 +31,7 @@ func TestOpenCodeWindowsShellSelection(t *testing.T) {
 	modern, modernErr := exec.LookPath("pwsh.exe")
 	if err != nil || legacyErr != nil || modernErr != nil || exec.Command(node, "--experimental-strip-types", "-e", "").Run() != nil {
 		const requires = "requires Node with TypeScript support, Windows PowerShell, and pwsh"
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
+		if os.Getenv("BUILD_BRIEF_REQUIRE_OPENCODE_WINDOWS") == "1" {
 			t.Fatal(requires)
 		}
 		t.Skip(requires)
