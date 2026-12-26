@@ -768,6 +768,7 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 	reader := bufio.NewReaderSize(file, logReadBufferSize)
 	lowerBuf := make([]byte, 0, 512)
 	collectDiagnostics := !summary.Success
+	localWorkerFailed := false
 	captureContextRemaining := 0
 	captureCompilerRemaining := 0
 	captureBuildScanURLRemaining := 0
@@ -787,6 +788,15 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		lower, lowerBuf = toLowerScratch(text, lowerBuf)
 		if collectDiagnostics {
 			diagnosticEvidence.collect(text, lower)
+			if result.Sandboxed {
+				if localWorkerFailed && strings.HasPrefix(text, "Caused by: java.net.SocketException: Operation not permitted") {
+					diagnosticEvidence.add("antigravity_worker_connection", text)
+				}
+				if !strings.HasPrefix(text, "at ") {
+					localWorkerFailed = strings.Contains(text, "org.gradle.internal.remote.internal.ConnectException: Could not connect to server") &&
+						strings.Contains(text, "127.0.0.1")
+				}
+			}
 		}
 		invocation.observeTask(text)
 

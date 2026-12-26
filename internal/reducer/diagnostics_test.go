@@ -298,3 +298,28 @@ func TestNeedleIndexFindsEveryRuleShape(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityWorkerConnectionFailure(t *testing.T) {
+	const worker = "org.gradle.internal.remote.internal.ConnectException: Could not connect to server [worker port:61205, addresses:[/127.0.0.1]]."
+	const denial = "Caused by: java.net.SocketException: Operation not permitted"
+	for _, tc := range []struct {
+		sandboxed    bool
+		line, reason string
+		want         bool
+	}{
+		{true, worker + "\n\tat org.gradle.internal.remote.internal.inet.TcpOutgoingConnector.connect(TcpOutgoingConnector.java:92)", denial, true},
+		{true, worker + "\nCaused by: another error", denial, false},
+		{false, worker, denial, false},
+		{true, worker, "Caused by: java.net.ConnectException: Connection refused", false},
+		{true, "Failed to download a dependency", denial, false},
+	} {
+		result := runner.Result{Sandboxed: tc.sandboxed, ExitCode: 1, RawLogPath: writeTestLog(t, []string{tc.line, tc.reason, "> Task :test FAILED", "BUILD FAILED in 2s"})}
+		summary, err := Reduce(gradle.Command{Executable: "gradlew", ProjectDir: t.TempDir(), Args: []string{"test"}}, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasDiagnostic(summary, "antigravity_worker_connection") != tc.want {
+			t.Errorf("sandbox=%v, log=%q %q, got %+v", tc.sandboxed, tc.line, tc.reason, summary.Diagnostics)
+		}
+	}
+}
