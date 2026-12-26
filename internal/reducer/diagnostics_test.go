@@ -311,6 +311,7 @@ func TestAntigravityGradleConnectionFailure(t *testing.T) {
 		{"1", daemon, "", true},
 		{"", daemon, "", false},
 		{"1", worker + "\n\tat org.gradle.internal.remote.internal.inet.TcpOutgoingConnector.connect(TcpOutgoingConnector.java:92)", denial, true},
+		{"1", worker + "\n\t... 3 more", denial, true},
 		{"1", worker + "\nCaused by: another error", denial, false},
 		{"", worker, denial, false},
 		{"1", worker, "Caused by: java.net.ConnectException: Connection refused", false},

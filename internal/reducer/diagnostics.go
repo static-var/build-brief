@@ -113,7 +113,7 @@ var diagnosticRules = []diagnosticRule{
 		Summary:    "Gradle could not connect to its daemon or test worker",
 		Confidence: "high",
 		Priority:   5,
-		NextChecks: []string{"Check whether the Antigravity sandbox blocks local connections. If it does, request approval to run this command outside the sandbox."},
+		NextChecks: []string{"Check the Antigravity sandbox logs for a denied connection to 127.0.0.1"},
 	},
 	{
 		ID:         "android_sdk_license",

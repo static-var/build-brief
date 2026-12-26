@@ -28,6 +28,7 @@ const (
 )
 
 var (
+	elidedStackFrames    = regexp.MustCompile(`^\.\.\. [0-9]+ more$`)
 	taskFailurePattern   = regexp.MustCompile(`^> Task (.+) FAILED$`)
 	taskExecutionPattern = regexp.MustCompile(`Execution failed for task '([^']+)'\.`)
 	testFailurePattern   = regexp.MustCompile(`^(.+?) > (.+?) FAILED$`)
@@ -794,7 +795,7 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 					(localWorkerFailed && text == "Caused by: java.net.SocketException: Operation not permitted") {
 					diagnosticEvidence.add("antigravity_gradle_connection", text)
 				}
-				if !strings.HasPrefix(text, "at ") {
+				if !strings.HasPrefix(text, "at ") && !(localWorkerFailed && elidedStackFrames.MatchString(text)) {
 					localWorkerFailed = strings.Contains(text, "org.gradle.internal.remote.internal.ConnectException: Could not connect to server") &&
 						strings.Contains(text, "127.0.0.1")
 				}
