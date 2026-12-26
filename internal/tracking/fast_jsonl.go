@@ -58,15 +58,22 @@ func isValidExpandedRecord(rawLine []byte, rec Record) bool {
 
 func minPreMigrationPayloadBytes(rec Record) int {
 	cmd := strings.TrimPrefix(rec.Command, "v2:")
-	minCmd := minJSONStringBytes(cmd) - 9*strings.Count(cmd, "<redacted>")
-	// Long property flags can have an empty suffix, so all ten bytes are new.
+	minCmd := minJSONStringBytes(cmd)
+	// Earlier writers expanded only property values. Long inline values could be empty.
+	var previous string
 	for arg := range strings.SplitSeq(cmd, " ") {
-		if arg == "--project-prop=<redacted>" || arg == "--system-prop=<redacted>" {
-			minCmd--
+		switch arg {
+		case "--project-prop=<redacted>", "--system-prop=<redacted>":
+			minCmd -= len("<redacted>")
+		case "-P<redacted>", "-D<redacted>":
+			minCmd -= len("<redacted>") - 1
+		case "<redacted>":
+			switch previous {
+			case "-P", "-D", "--project-prop", "--system-prop":
+				minCmd -= len("<redacted>") - 1
+			}
 		}
-	}
-	if minCmd < 0 {
-		minCmd = 0
+		previous = arg
 	}
 	return minJSONStringBytes(rec.ProjectPath) + minCmd + minJSONStringBytes(rec.Mode) + minJSONStringBytes(rec.RawLogPath)
 }

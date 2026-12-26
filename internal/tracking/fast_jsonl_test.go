@@ -323,6 +323,19 @@ func TestRecordRunMigratesEscapingFullSizeLegacyLine(t *testing.T) {
 	}
 }
 
+func TestPreMigrationPropertySizes(t *testing.T) {
+	for command, original := range map[string]string{
+		"-P<redacted> -D<redacted>":                          "-Px -Dx",
+		"--project-prop=<redacted> --system-prop=<redacted>": "--project-prop= --system-prop=",
+		"-P <redacted> --system-prop <redacted>":             "-P x --system-prop x",
+		"--tests <redacted>":                                 "--tests <redacted>",
+	} {
+		if got := minPreMigrationPayloadBytes(Record{Command: "v2:" + command}); got != len(original) {
+			t.Errorf("minimum size for %q = %d, want %d", command, got, len(original))
+		}
+	}
+}
+
 func TestHistorySkipsUntrustedOversizedLegacyLines(t *testing.T) {
 	setTrackingEnv(t)
 	path, err := dbPath()
@@ -368,7 +381,14 @@ func TestHistorySkipsUntrustedOversizedLegacyLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A test filter containing literal markers could not have grown through redaction.
+	filter := strings.Repeat("x<redacted>", maxNewRecordBytes/len("x<redacted>")+1)
+	literal, err := json.Marshal(Record{Timestamp: now, Command: "v2:gradle --tests " + filter})
+	if err != nil {
+		t.Fatal(err)
+	}
 	content := strings.Join([]string{
+		string(literal),
 		string(escaped),
 		string(unmigrated2MiB),
 		expanding2MiB,
@@ -403,6 +423,9 @@ func TestHistorySkipsUntrustedOversizedLegacyLines(t *testing.T) {
 	}
 	if strings.Contains(string(rawAfter), "secret=1") {
 		t.Fatalf("untrusted oversized line secret survived compaction")
+	}
+	if strings.Contains(string(rawAfter), string(literal)) {
+		t.Fatal("oversized literal filter survived compaction")
 	}
 }
 
