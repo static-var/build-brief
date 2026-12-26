@@ -89,3 +89,70 @@ func TestOpenCodeInstallRejectsLinkedFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenCodeRecognizesOnlyGeneratedAdapters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quoted & \"location\"", "build-brief")
+	original := openCodePluginSource(path)
+	if !generatedOpenCodePlugin([]byte(original)) {
+		t.Fatal("failed to recognize the generated adapter")
+	}
+	for _, custom := range []string{original + "// local change", openCodePluginSource("relative"), openCodePluginSource(""), openCodeTemplate} {
+		if generatedOpenCodePlugin([]byte(custom)) {
+			t.Fatal("mistook an edited or invalid adapter for a managed one")
+		}
+	}
+}
+
+func TestOpenCodeCustomProfileLeavesDefaultAndLegacyAlone(t *testing.T) {
+	if !pluginPermissionsSupported {
+		t.Skip("requires permission checks")
+	}
+	home := t.TempDir()
+	setFakeHome(t, home)
+	t.Setenv("OPENCODE_CONFIG_DIR", filepath.Join(home, "alternate"))
+	t.Setenv("PATH", home)
+	for _, dir := range []string{".opencode", ".config/opencode", "alternate"} {
+		if err := os.MkdirAll(filepath.Join(home, dir, "plugins"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := openCodePluginSource(filepath.Join(home, "previous version", "build-brief"))
+	for _, dir := range []string{".opencode", ".config/opencode"} {
+		if err := os.WriteFile(filepath.Join(home, dir, "plugins", "build-brief.ts"), []byte(previous), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, dir, "AGENTS.md"), []byte("untouched"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install := func() {
+		t.Helper()
+		tools, err := DetectGlobalTools()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range tools {
+			if tool.Tool.ID == "opencode" {
+				if _, err := installOpenCodePlugin(tool, false); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatal("OpenCode not detected")
+	}
+	install()
+	for _, dir := range []string{".opencode", ".config/opencode"} {
+		for name, want := range map[string]string{"AGENTS.md": "untouched", "plugins/build-brief.ts": previous} {
+			if got, err := os.ReadFile(filepath.Join(home, dir, name)); err != nil || string(got) != want {
+				t.Fatalf("changed %s/%s: %v", dir, name, err)
+			}
+		}
+	}
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	install()
+	if _, err := os.Stat(filepath.Join(home, ".opencode", "plugins", "build-brief.ts")); !os.IsNotExist(err) {
+		t.Fatalf("legacy adapter was not migrated: %v", err)
+	}
+}

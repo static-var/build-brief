@@ -584,6 +584,14 @@ func knownTools() ([]Tool, error) {
 		openCodeDir = filepath.Join(base, "opencode")
 	}
 
+	openCodePaths := []string{openCodeDir}
+	openCodeTargets := []string{filepath.Join(openCodeDir, "AGENTS.md")}
+	if openCodeDir == filepath.Join(legacyConfigDir, "opencode") {
+		legacy := filepath.Join(home, ".opencode")
+		openCodePaths = append(openCodePaths, legacy)
+		openCodeTargets = append(openCodeTargets, filepath.Join(legacy, "AGENTS.md"))
+	}
+
 	return []Tool{
 		{
 			ID:               "copilot-cli",
@@ -621,8 +629,8 @@ func knownTools() ([]Tool, error) {
 			ID:                 hook.OpenCode,
 			Name:               "OpenCode",
 			Binaries:           []string{"opencode"},
-			DetectionPaths:     []string{openCodeDir, filepath.Join(home, ".opencode")},
-			GlobalTargets:      []string{filepath.Join(openCodeDir, "AGENTS.md"), filepath.Join(home, ".opencode", "AGENTS.md")},
+			DetectionPaths:     openCodePaths,
+			GlobalTargets:      openCodeTargets,
 			LocalInstruction:   []string{"AGENTS.md"},
 			SupportsHookGuides: true,
 			SupportsPlugin:     true,

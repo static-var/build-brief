@@ -63,7 +63,7 @@ func installOpenCodePlugin(tool DetectedTool, rtkInstalled bool) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
-	if old != nil && !bytes.Equal(old, source) && !legacyOpenCodePlugin(old) {
+	if old != nil && !generatedOpenCodePlugin(old) {
 		return nil, fmt.Errorf("refusing to overwrite a custom plugin at %s", target)
 	}
 
@@ -74,12 +74,13 @@ func installOpenCodePlugin(tool DetectedTool, rtkInstalled bool) ([]string, erro
 		return nil, err
 	}
 	installed := []string{fmt.Sprintf("%s plugin -> %s", tool.Tool.Name, target)}
-	for _, legacy := range []string{filepath.Join(home, ".opencode"), filepath.Join(home, ".config", "opencode")} {
-		if legacy == base || !fileExists(filepath.Join(legacy, "plugins", name)) {
-			continue
-		}
-		if err := removeLegacyOpenCodePlugin(home, legacy, name); err != nil {
-			return installed, err
+	// Only the default profile has a legacy location.
+	for _, previous := range tool.Tool.GlobalTargets[1:] {
+		legacy := filepath.Dir(previous)
+		if legacy != base && fileExists(filepath.Join(legacy, "plugins", name)) {
+			if err := removeLegacyOpenCodePlugin(home, legacy, name); err != nil {
+				return installed, err
+			}
 		}
 	}
 
@@ -156,7 +157,7 @@ func removeLegacyOpenCodePlugin(home, base, name string) error {
 	}
 	defer dir.close()
 	old, err := readOpenCodeFile(dir, name)
-	if err != nil || !legacyOpenCodePlugin(old) {
+	if err != nil || !generatedOpenCodePlugin(old) {
 		return err
 	}
 	if err := dir.check(); err != nil {
@@ -165,8 +166,27 @@ func removeLegacyOpenCodePlugin(home, base, name string) error {
 	return dir.root.Remove(name)
 }
 
-// Only migrate exact copies of the three generated plugins. Preserve local edits.
-func legacyOpenCodePlugin(content []byte) bool {
+// Compare the entire generated adapter, allowing only the installed binary to vary.
+func generatedOpenCodePlugin(content []byte) bool {
+	const prefix = "\nconst binary = "
+	before, rest, embedded := strings.Cut(string(content), prefix)
+	if embedded {
+		literal, after, ok := strings.Cut(rest, "\n")
+		var path string
+		if !ok || json.Unmarshal([]byte(literal), &path) != nil || !filepath.IsAbs(path) {
+			return false
+		}
+		encoded, _ := json.Marshal(path)
+		if literal != string(encoded) {
+			return false
+		}
+		template := before + prefix + `"__BUILD_BRIEF__"` + "\n" + after
+		if template == openCodeTemplate {
+			return true
+		}
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(template))) == "ca3bb674c3c634630a24a9bf9391149f73bbc1ee1dccc03dc429bcada9db58bd"
+	}
+	// Released adapters before v0.3 used PATH and had no installation-specific fields.
 	switch fmt.Sprintf("%x", sha256.Sum256(content)) {
 	case "c69b320e6f018dc1242d7fed370c1b1f2d187a3568a42d468f3b1028cee7cf2f", // through v0.2.0
 		"dbf0f993c145825d63fa5daea9cece8d591f92821032ad5a7dd225bc7a8819b2", // v0.2.1
