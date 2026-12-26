@@ -19,6 +19,7 @@ var (
 type part struct {
 	text        string
 	isSeparator bool
+	hasPipe     bool
 	stopParsing bool
 }
 
@@ -122,7 +123,7 @@ func shellCommand(command, executable, lookup string, escape byte) (string, bool
 	}
 	changed := false
 	for i := range parts {
-		if parts[i].isSeparator {
+		if parts[i].isSeparator || parts[i].hasPipe {
 			continue
 		}
 
@@ -147,7 +148,7 @@ func rewriteSegment(segment, executable, lookup string, escape byte) (string, bo
 		trimmed = strings.TrimLeftFunc(segment, unicode.IsSpace)
 		unchanged, leading = segment, segment[:len(segment)-len(trimmed)]
 	}
-	if trimmed == "" || strings.Contains(trimmed, "|") {
+	if trimmed == "" {
 		return unchanged, false
 	}
 
@@ -350,18 +351,18 @@ func splitCommandChain(command string, escape byte) []part {
 	escaped := false
 	atTokenStart := true
 	afterRedirection := false
-	stopParsing := false
+	var segment part
 
 	flushSegment := func() {
-		text := builder.String()
+		segment.text = builder.String()
 		if escape != '`' {
-			text = trimShellSpace(text)
+			segment.text = trimShellSpace(segment.text)
 		}
 		builder.Reset()
-		if text != "" {
-			parts = append(parts, part{text: text, stopParsing: stopParsing})
+		if segment.text != "" {
+			parts = append(parts, segment)
 		}
-		stopParsing = false
+		segment = part{}
 	}
 
 	for i := 0; i < len(command); i++ {
@@ -412,7 +413,8 @@ func splitCommandChain(command string, escape byte) []part {
 			}
 			if escape == '`' && atTokenStart && strings.HasPrefix(command[i:], "--%") &&
 				(i+3 == len(command) || strings.ContainsRune(" \t", rune(command[i+3]))) {
-				stopParsing = true
+				segment.stopParsing = true
+				segment.hasPipe = segment.hasPipe || strings.Contains(command[i:], "|")
 				builder.WriteString(command[i:])
 				break
 			}
@@ -440,6 +442,9 @@ func splitCommandChain(command string, escape byte) []part {
 					continue
 				}
 			}
+			if ch == '|' {
+				segment.hasPipe = true
+			}
 			if runtime.GOOS == "windows" && ch == '&' && !afterRedirection &&
 				(i+1 == len(command) || command[i+1] != '>') && strings.TrimSpace(builder.String()) != "" {
 				return nil
@@ -451,6 +456,9 @@ func splitCommandChain(command string, escape byte) []part {
 		afterRedirection = !inSingleQuote && !inDoubleQuote && (ch == '>' || ch == '<')
 	}
 
+	if inSingleQuote || inDoubleQuote {
+		return nil
+	}
 	flushSegment()
 	return parts
 }

@@ -49,6 +49,32 @@ func TestPowerShellCommandWithExecutable(t *testing.T) {
 	}
 }
 
+func TestLiteralPipesInGradleArguments(t *testing.T) {
+	for _, command := range []string{`gradle test -Pnote='a|b'`, `./gradlew test "-Pnote=a||b"`, `gradle test -Pnote=a\|b`} {
+		if got, changed := ShellCommand(command); !changed || got != "build-brief "+command {
+			t.Errorf("Bash rewrite %q = %q, %t", command, got, changed)
+		}
+	}
+	const ps = "gradle test -Pnote=a`|b '-Pother=c|d'  "
+	if got, changed := PowerShellCommandWithExecutable(ps, "bb"); !changed || got != "& 'bb' "+ps {
+		t.Errorf("PowerShell rewrite %q = %q, %t", ps, got, changed)
+	}
+}
+
+func TestShellPipelinesStayUnchanged(t *testing.T) {
+	for _, command := range []string{`gradle test -Pnote='a|b'|tee log`, `gradle test |& cat`, `gradle test -Pnote=a\\|cat`, `gradle test -Pnote='a|b`} {
+		for _, render := range []func(string, string) (string, bool){ShellCommandWithExecutable, PowerShellCommandWithExecutable} {
+			if got, changed := render(command, "bb"); changed || got != command {
+				t.Errorf("changed %q to %q", command, got)
+			}
+		}
+	}
+	const ps = "gradle --% test | Out-String"
+	if got, changed := PowerShellCommandWithExecutable(ps, "bb"); changed || got != ps {
+		t.Errorf("changed %q to %q", ps, got)
+	}
+}
+
 func TestMultilineCommandsStayUnchanged(t *testing.T) {
 	for _, command := range []string{"gradle\nWrite-Output done", " .\\gradlew.bat\nWrite-Output done"} {
 		for _, render := range []func(string, string) (string, bool){ShellCommandWithExecutable, PowerShellCommandWithExecutable} {
@@ -263,6 +289,15 @@ func TestShellCommandRewritesMultipleGradleSegmentsInCommandChain(t *testing.T) 
 	}
 	if rewritten != "build-brief gradle test && build-brief gradle check" {
 		t.Fatalf("unexpected rewrite: %q", rewritten)
+	}
+}
+
+func TestShellCommandSkipsOnlyPipelineSegment(t *testing.T) {
+	requireUnixShellContext(t)
+	const command = `gradle test|&cat || ./gradlew check -Pnote='a|b'`
+	const want = `gradle test|&cat || build-brief ./gradlew check -Pnote='a|b'`
+	if got, changed := ShellCommand(command); !changed || got != want {
+		t.Fatalf("rewrite %q = %q, %t; want %q", command, got, changed, want)
 	}
 }
 
