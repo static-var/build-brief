@@ -70,9 +70,10 @@ func TestShellPipelinesStayUnchanged(t *testing.T) {
 			}
 		}
 	}
-	const ps = "gradle --% test | Out-String"
-	if got, changed := PowerShellCommandWithExecutable(ps, "bb"); changed || got != ps {
-		t.Errorf("changed %q to %q", ps, got)
+	for _, ps := range []string{`gradle --% test | Out-String`, `gradle test “it's” | Select-String “that's”`} {
+		if got, changed := PowerShellCommandWithExecutable(ps, "bb"); changed || got != ps {
+			t.Errorf("changed %q to %q", ps, got)
+		}
 	}
 }
 

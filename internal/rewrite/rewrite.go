@@ -344,6 +344,10 @@ func joinCommandChain(parts []part, escape byte) string {
 }
 
 func splitCommandChain(command string, escape byte) []part {
+	// PowerShell also treats typographic quotes as delimiters.
+	if escape == '`' && strings.ContainsAny(command, "‘’‚‛“”„‟") {
+		return nil
+	}
 	var parts []part
 	var builder strings.Builder
 	inSingleQuote := false
