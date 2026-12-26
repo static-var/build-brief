@@ -279,7 +279,13 @@ func TestHookDiagnosticsOmitPropertyValues(t *testing.T) {
 }
 
 func TestCodexAllowsAmbiguousEscapedSeparators(t *testing.T) {
-	for _, command := range []string{`gradle test -Pnote=a\|Out-String`, "gradle test -Pnote=a`|cat", `gradle test “it's” | Select-String “that's”`, `/bin/echo --% it’s literal; gradle test`} {
+	for _, command := range []string{
+		`gradle test -Pnote=a\|Out-String`,
+		"gradle test -Pnote=a`|cat",
+		`gradle test “it's” | Select-String “that's”`,
+		`/bin/echo --% it’s literal; gradle test`,
+		`/bin/false \'start || gradle test || echo end\'`,
+	} {
 		if code, stdout, stderr := run(Codex, codexPayload(command)); code != 0 || stdout != "" || stderr != "" {
 			t.Fatalf("denied a possible pipeline %q: %d %s%s", command, code, stdout, stderr)
 		}
@@ -296,7 +302,12 @@ func TestCodexDeniesStaticBashEnvironmentPrefix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows environment-prefixed commands are left unchanged")
 	}
-	for _, command := range []string{"JAVA_HOME=/opt/jdk ./gradlew test", "JAVA_HOME=/opt/jdk ./gradlew test '-Pnote=a|b'", "echo ok | cat && JAVA_HOME=/opt/jdk gradle test"} {
+	for _, command := range []string{
+		"JAVA_HOME=/opt/jdk ./gradlew test",
+		"JAVA_HOME=/opt/jdk ./gradlew test '-Pnote=a|b'",
+		"JAVA_HOME=/opt/jdk ./gradlew test '-Pnote=a||b' || echo end",
+		"echo ok | cat && JAVA_HOME=/opt/jdk gradle test",
+	} {
 		if code, _, stderr := run(Codex, codexPayload(command)); code != 2 {
 			t.Fatalf("allowed %q: %d %s", command, code, stderr)
 		}
