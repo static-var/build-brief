@@ -1014,29 +1014,16 @@ func enrichWithArtifacts(projectDir string, result runner.Result, invocation sem
 		return
 	}
 
-	generated := artifacts.FindGeneratedWithMetadata(projectDir, result.StartTime, result.ArtifactSnapshot, hints)
-	found := generated.Artifacts
-	metadata := generated.Metadata
-	classCount := generated.ClassCount
-	codegenCount := generated.CodegenCount
-	if len(found) == 0 && shouldReportAvailableArtifacts(invocation) {
-		prefixes := commandProjectPrefixes(invocation)
-		available := artifacts.FindAvailableScopedWithMetadata(projectDir, hints, prefixes)
-		// Gradle project paths can be remapped in settings. Scope is therefore a
-		// preference, but an unscoped fallback is accepted only when it finds one
-		// complete candidate; multiple candidates are ambiguous and remain scoped.
-		if len(prefixes) > 0 && len(available.Artifacts) == 0 {
-			unscoped := artifacts.FindAvailableWithMetadata(projectDir, hints)
-			if unscoped.Metadata.Discovered == 1 && len(unscoped.Artifacts) == 1 && !unscoped.Metadata.Truncated && unscoped.Metadata.ErrorCount == 0 {
-				available = unscoped
-			}
-		}
-		found = available.Artifacts
-		metadata = artifacts.MergeScanMetadata(metadata, available.Metadata)
+	var generated artifacts.GeneratedResult
+	if shouldReportAvailableArtifacts(invocation) {
+		generated = artifacts.FindGeneratedOrAvailable(projectDir, result.StartTime, result.ArtifactSnapshot, hints, commandProjectPrefixes(invocation))
+	} else {
+		generated = artifacts.FindGeneratedWithMetadata(projectDir, result.StartTime, result.ArtifactSnapshot, hints)
 	}
-	summary.Artifacts = found
-	summary.GeneratedClassFileCount = classCount
-	summary.GeneratedCodegenFileCount = codegenCount
+	summary.Artifacts = generated.Artifacts
+	summary.GeneratedClassFileCount = generated.ClassCount
+	summary.GeneratedCodegenFileCount = generated.CodegenCount
+	metadata := generated.Metadata
 	if metadata.Discovered > 0 || metadata.ErrorCount > 0 || metadata.Truncated {
 		summary.ArtifactScan = &metadata
 	}

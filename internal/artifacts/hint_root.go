@@ -12,12 +12,16 @@ import (
 )
 
 type directHint struct {
+	file    *os.File
 	root    *os.Root
 	info    fs.FileInfo
 	openErr error
 }
 
 func (h *directHint) close() {
+	if h.file != nil {
+		_ = h.file.Close()
+	}
 	if h.root != nil {
 		_ = h.root.Close()
 	}
@@ -37,6 +41,7 @@ type rootedArtifactEntry struct {
 }
 
 type linkedBuildRoot struct {
+	search      *fsutil.SearchDirectory
 	aliases     []string
 	parents     map[string]outputParent
 	projectPath string
@@ -284,6 +289,9 @@ func (c *artifactCollector) artifactLocation(path string) (*os.Root, string, err
 }
 
 func (link *linkedBuildRoot) close() {
+	if link.search != nil {
+		link.search.Close()
+	}
 	for _, p := range link.parents {
 		for _, child := range p.children {
 			if child != nil {
@@ -362,6 +370,18 @@ func (p outputParent) pinChildren(name string, expected fs.FileInfo) outputParen
 
 func (c *artifactCollector) resolveOutputParent(name string) outputParent {
 	link := c.linkedBuild
+	if link.search != nil {
+		target, err := link.search.Readlink(name)
+		if errors.Is(err, syscall.EINVAL) || errors.Is(err, fs.ErrPermission) {
+			// OpenDir verifies a direct child even without a search handle.
+			return outputParent{rel: name}
+		}
+		if err != nil {
+			return outputParent{err: err}
+		}
+		root, dir, err := c.resolveOutputDir(target)
+		return outputParent{root: root, rel: dir, err: err}
+	}
 	target, err := link.root.Readlink(name)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -453,7 +473,13 @@ func (c *artifactCollector) resolveOutputDir(target string) (*os.Root, string, e
 				root, dir = link.root, "."
 				continue
 			}
-			info, err := fsutil.LstatConfined(root, next)
+			var info fs.FileInfo
+			var err error
+			if root == nil {
+				info, err = link.search.Lstat(next)
+			} else {
+				info, err = fsutil.LstatConfined(root, next)
+			}
 			if err != nil {
 				return err
 			}
@@ -464,7 +490,12 @@ func (c *artifactCollector) resolveOutputDir(target string) (*os.Root, string, e
 			if info.Mode()&fs.ModeSymlink == 0 {
 				return syscall.ENOTDIR
 			}
-			to, err := fsutil.ReadlinkConfined(root, next)
+			var to string
+			if root == nil {
+				to, err = link.search.Readlink(next)
+			} else {
+				to, err = fsutil.ReadlinkConfined(root, next)
+			}
 			if err != nil {
 				return err
 			}
@@ -486,7 +517,11 @@ func (c *artifactCollector) addWalkError(rootDir, path string, err error) {
 	if c.hintRoot != nil {
 		root, rel, lookupErr := c.artifactLocation(path)
 		if lookupErr == nil {
-			_, lookupErr = root.Lstat(rel)
+			if root == nil {
+				_, lookupErr = c.linkedBuild.search.Lstat(rel)
+			} else {
+				_, lookupErr = root.Lstat(rel)
+			}
 		}
 		if lookupErr != nil {
 			c.addError(rootDir, errors.New("could not verify output directory"))
@@ -506,6 +541,10 @@ func (c *artifactCollector) rootedEntry(path string, entry fs.DirEntry) (*rooted
 	root, rel, err := c.artifactLocation(path)
 	if err != nil {
 		return nil, err
+	}
+	if root == nil {
+		// A changed alias no longer names the directory we enumerated.
+		return nil, fs.ErrPermission
 	}
 	h, _ := c.openRootedArtifact(root, rel)
 	if h == nil {

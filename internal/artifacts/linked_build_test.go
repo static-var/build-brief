@@ -125,6 +125,8 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	build := filepath.Join(project, "build")
 	archive := filepath.Join(project, "out", "libs", "app.jar")
 	writeFile(t, archive, "old")
+	writeFile(t, filepath.Join(project, "out", "distributions", "original.zip"), "zip")
+	writeFile(t, filepath.Join(project, "out", "libs", "extra.jar"), "extra")
 	if err := os.Symlink("out", build); err != nil {
 		t.Skip(err)
 	}
@@ -143,7 +145,8 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 	writeFile(t, filepath.Join(classes, "Other.class"), "other")
 	writeFile(t, filepath.Join(classes, "Another.class"), "another")
 	var changed, generated int
-	scanBuildDir(build, project, time.Time{}, Snapshot{}, c, nil, &changed, &generated)
+	// Keep the generated scan from supplying files to the availability check.
+	scanBuildDir(build, project, time.Time{}, Snapshot{}, c.fallbackCollector(nil), nil, &changed, &generated)
 	if changed != 1 {
 		t.Errorf("counted classes in a different checkout: %d", changed)
 	}
@@ -155,8 +158,15 @@ func TestRelativeBuildLinkKeepsOriginalCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.finishScan()
-	if len(c.artifacts) != 1 || c.artifacts[0].SizeBytes != 3 {
-		t.Fatalf("used a different checkout: %+v", c.artifacts)
+	if len(c.artifacts) != 3 || !containsArtifact(c.artifacts, "JAR", "build/libs/app.jar") ||
+		!containsArtifact(c.artifacts, "ZIP", "build/distributions/original.zip") ||
+		!containsArtifact(c.artifacts, "JAR", "build/libs/extra.jar") {
+		t.Fatalf("incomplete original checkout: %+v", c.artifacts)
+	}
+	for _, a := range c.artifacts {
+		if a.Path == "build/libs/app.jar" && a.SizeBytes != 3 {
+			t.Fatalf("used a different checkout: %+v", c.artifacts)
+		}
 	}
 }
 

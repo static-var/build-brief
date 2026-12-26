@@ -101,9 +101,24 @@ func reopenWalkDir(root *os.File, path string, expected os.FileInfo) *os.File {
 }
 
 func openChildDir(parent *os.File, name string) (*os.File, error) {
-	fd, err := openatUnixNoEINTR(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+	return openChildDirWithAccess(parent, name, unix.O_RDONLY)
+}
+
+func openChildDirWithAccess(parent *os.File, name string, access int) (*os.File, error) {
+	fd, err := openatUnixNoEINTR(int(parent.Fd()), name, access|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
 	if err != nil {
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), name), nil
+}
+
+// WalkOutputDirectory borrows a rooted directory or an open search result.
+func WalkOutputDirectory(root *os.Root, file *os.File, visit func(string, os.FileInfo)) {
+	if file == nil {
+		WalkConfinedFiles(root, ".", visit)
+		return
+	}
+	if dir, err := openChildDir(file, "."); err == nil {
+		walkOpenedFiles(dir, visit)
+	}
 }

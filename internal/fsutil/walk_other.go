@@ -14,3 +14,8 @@ func WalkConfinedFiles(project *os.Root, rel string, visit func(string, os.FileI
 func WalkFiles(path string, visit func(string, os.FileInfo)) {
 	walkPathFiles(path, "", visit)
 }
+
+// WalkOutputDirectory always has a readable root on these platforms.
+func WalkOutputDirectory(root *os.Root, _ *os.File, visit func(string, os.FileInfo)) {
+	WalkConfinedFiles(root, ".", visit)
+}

@@ -85,8 +85,8 @@ func TestMixedProjectScanDiscardsBothSetsOfArtifacts(t *testing.T) {
 	writeFile(t, filepath.Join(project, "build", "libs", "new.jar"), "jar")
 	scanAvailableBuildDir(filepath.Join(project, "build"), project, c, nil)
 	addAvailableHintArtifact(filepath.Join(project, "old.jar"), project, c)
-	if len(c.artifacts) != 1 || c.artifacts[0].Path != "old.jar" || c.metadata.ErrorCount != 1 {
-		t.Fatalf("expected only original candidate and a lookup error, got %v %+v", c.artifacts, c.metadata)
+	if len(c.artifacts) != 1 || c.artifacts[0].Path != "old.jar" || c.metadata.ErrorCount != 0 {
+		t.Fatalf("expected only the original candidate and no lookup in the replacement, got %v %+v", c.artifacts, c.metadata)
 	}
 	c.addError(filepath.Join(project, "private-name"), fs.ErrPermission)
 	meta := c.finishScan()
@@ -102,6 +102,7 @@ func TestMixedProjectScanDiscardsBothSetsOfArtifacts(t *testing.T) {
 func TestWalkDoesNotPublishTemporaryReplacement(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "project")
 	writeFile(t, filepath.Join(project, "original.jar"), "jar")
+	writeFile(t, filepath.Join(project, "build/libs/only-original.jar"), "original")
 	c := newArtifactCollector(project)
 	c.pinHints()
 	defer c.closeHints()
@@ -118,7 +119,7 @@ func TestWalkDoesNotPublishTemporaryReplacement(t *testing.T) {
 	}
 	addAvailableHintArtifact(filepath.Join(project, "original.jar"), project, c)
 	c.finishScan()
-	if len(c.artifacts) != 1 || c.artifacts[0].Path != "original.jar" {
+	if len(c.artifacts) != 2 || !containsArtifact(c.artifacts, "JAR", "original.jar") || !containsArtifact(c.artifacts, "JAR", "build/libs/only-original.jar") {
 		t.Fatalf("combined different checkouts: %+v", c.artifacts)
 	}
 }
@@ -141,7 +142,8 @@ func TestRejectedWalkRetriesHintAtOuterBundle(t *testing.T) {
 	hints := []string{nested, file}
 	writeFile(t, filepath.Join(nested, "binary"), "replacement")
 	writeFile(t, file, "replacement")
-	scanAvailableBuildDir(build, project, c, hints)
+	// Supply a stale listing to exercise rejection independently of pinned discovery.
+	walkArtifactRoot(filepath.Join(build, "libs"), c, hints, c.visitAvailable)
 	if c.metadata.ErrorCount != 2 || len(c.artifacts) != 0 {
 		t.Fatalf("expected two rejected candidates: %+v", c.metadata)
 	}

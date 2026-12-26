@@ -4,13 +4,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+
+	"build-brief/internal/fsutil"
 )
 
 func (h *directHint) walkDir(displayPath string, visit fs.WalkDirFunc) error {
+	return h.walk(displayPath, visit, false)
+}
+
+func (h *directHint) walk(displayPath string, visit fs.WalkDirFunc, outputsOnly bool) error {
 	entry := hintEntry{fs.FileInfoToDirEntry(h.info), filepath.Base(displayPath)}
 	err := visit(displayPath, entry, h.openErr)
 	if h.openErr == nil && err == nil {
-		err = walkBundleDir(h.root, ".", displayPath, entry, visit)
+		err = walkBundleDir(h, ".", displayPath, entry, visit, outputsOnly)
 	}
 	if err == fs.SkipDir || err == fs.SkipAll {
 		return nil
@@ -23,9 +31,12 @@ type bundleChild struct {
 	err   error
 }
 
-// Close each directory before descending. Only "." passes through io/fs,
-// so native Unix names remain valid even when they contain non-UTF-8 bytes.
-func readBundleChildren(root *os.Root, rel string, entry fs.DirEntry) ([]bundleChild, error) {
+// Close each directory before descending. Read native names even when they are not UTF-8.
+func readBundleChildren(h *directHint, rel string, entry fs.DirEntry, outputsOnly bool) ([]bundleChild, error) {
+	if h.file != nil {
+		return h.readOpenedChildren(rel, entry)
+	}
+	root := h.root
 	dir := root
 	if rel != "." {
 		expected, err := entry.Info()
@@ -38,7 +49,24 @@ func readBundleChildren(root *os.Root, rel string, entry fs.DirEntry) ([]bundleC
 		}
 		defer dir.Close()
 	}
-	entries, readErr := fs.ReadDir(dir.FS(), ".")
+	file, err := fsutil.OpenPinnedDir(dir, nil, ".")
+	if err != nil {
+		return nil, err
+	}
+	entries, readErr := file.ReadDir(-1)
+	file.Close()
+	if outputsOnly {
+		// Directory snapshots need every bundle member. Discovery only
+		// needs candidates, nested directories and links with explicit hints.
+		entries = slices.DeleteFunc(entries, func(child fs.DirEntry) bool {
+			if child.IsDir() || child.Type()&fs.ModeSymlink != 0 {
+				return false
+			}
+			_, ok := artifactKind(child.Name(), false)
+			return !ok
+		})
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	children := make([]bundleChild, len(entries))
 	for i, child := range entries {
 		info, err := dir.Lstat(child.Name())
@@ -50,8 +78,8 @@ func readBundleChildren(root *os.Root, rel string, entry fs.DirEntry) ([]bundleC
 	return children, readErr
 }
 
-func walkBundleDir(root *os.Root, rel, path string, entry fs.DirEntry, visit fs.WalkDirFunc) error {
-	children, err := readBundleChildren(root, rel, entry)
+func walkBundleDir(root *directHint, rel, path string, entry fs.DirEntry, visit fs.WalkDirFunc, outputsOnly bool) error {
+	children, err := readBundleChildren(root, rel, entry, outputsOnly)
 	if err != nil {
 		if err := visit(path, entry, err); err != nil {
 			return err
@@ -73,7 +101,7 @@ func walkBundleDir(root *os.Root, rel, path string, entry fs.DirEntry, visit fs.
 			continue
 		}
 		childRel := filepath.Join(rel, item.Name())
-		if err := walkBundleDir(root, childRel, next, item, visit); err != nil && err != fs.SkipDir {
+		if err := walkBundleDir(root, childRel, next, item, visit, outputsOnly); err != nil && err != fs.SkipDir {
 			return err
 		}
 	}
@@ -100,6 +128,53 @@ func openBundleDirectory(parent *os.Root, name string, expected fs.FileInfo) (*o
 	return nil, fs.ErrPermission
 }
 
+// Reopen descendants from the selected output, one component at a time.
+// Each step rejects links and the final identity must match the listing.
+func (h *directHint) openDescendant(rel string, entry fs.DirEntry) (*directHint, error) {
+	if !filepath.IsLocal(rel) || rel != filepath.Clean(rel) {
+		return nil, fs.ErrPermission
+	}
+	expected, err := entry.Info()
+	if err != nil {
+		return nil, err
+	}
+	if h.root != nil {
+		return openBundleHint(h.root, rel, expected)
+	}
+	parent := h.file
+	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		child, err := fsutil.OpenPinnedDir(nil, parent, name)
+		if parent != h.file {
+			parent.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		parent = child
+	}
+	info, err := parent.Stat()
+	if err != nil || !os.SameFile(info, expected) {
+		parent.Close()
+		return nil, fs.ErrPermission
+	}
+	return &directHint{file: parent, info: info}, nil
+}
+
+func (h *directHint) readOpenedChildren(rel string, entry fs.DirEntry) ([]bundleChild, error) {
+	dir, err := h.openDescendant(rel, entry)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.close()
+	entries, readErr := dir.file.Readdir(-1)
+	slices.SortFunc(entries, func(a, b fs.FileInfo) int { return strings.Compare(a.Name(), b.Name()) })
+	children := make([]bundleChild, len(entries))
+	for i, info := range entries {
+		children[i].entry = fs.FileInfoToDirEntry(info)
+	}
+	return children, readErr
+}
+
 func (h *directHint) openedBundle(base, path string, entry fs.DirEntry) (*rootedArtifactEntry, error) {
 	if _, ok := artifactKind(entry.Name(), true); !ok {
 		return nil, nil
@@ -108,11 +183,7 @@ func (h *directHint) openedBundle(base, path string, entry fs.DirEntry) (*rooted
 	if err != nil {
 		return nil, err
 	}
-	info, err := entry.Info()
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := openBundleHint(h.root, rel, info)
+	bundle, err := h.openDescendant(rel, entry)
 	if err != nil {
 		return nil, err
 	}
