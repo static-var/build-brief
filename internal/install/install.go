@@ -212,7 +212,7 @@ func InstallGlobal(selected []DetectedTool) ([]string, []error) {
 					installed = append(installed, fmt.Sprintf("%s plugin -> %s", tool.Tool.Name, target))
 					pluginInstalled = true
 				}
-			case "opencode":
+			case hook.OpenCode:
 				target, err := installOpenCodePlugin(tool)
 				if err != nil {
 					failures = append(failures, fmt.Errorf("%s plugin: %w", tool.Tool.Name, err))
@@ -576,6 +576,14 @@ func knownTools() ([]Tool, error) {
 		configDir = filepath.Join(home, ".config")
 	}
 	legacyConfigDir := filepath.Join(home, ".config")
+	openCodeDir := os.Getenv("OPENCODE_CONFIG_DIR")
+	if !filepath.IsAbs(openCodeDir) {
+		base := os.Getenv("XDG_CONFIG_HOME")
+		if !filepath.IsAbs(base) {
+			base = legacyConfigDir
+		}
+		openCodeDir = filepath.Join(base, "opencode")
+	}
 
 	return []Tool{
 		{
@@ -611,10 +619,11 @@ func knownTools() ([]Tool, error) {
 			SupportsPlugin:   true,
 		},
 		{
-			ID:                 "opencode",
+			ID:                 hook.OpenCode,
 			Name:               "OpenCode",
 			Binaries:           []string{"opencode"},
-			GlobalTargets:      []string{filepath.Join(home, ".config", "opencode", "AGENTS.md"), filepath.Join(home, ".opencode", "AGENTS.md")},
+			DetectionPaths:     []string{openCodeDir, filepath.Join(home, ".opencode")},
+			GlobalTargets:      []string{filepath.Join(openCodeDir, "AGENTS.md"), filepath.Join(home, ".opencode", "AGENTS.md")},
 			LocalInstruction:   []string{"AGENTS.md"},
 			SupportsHookGuides: true,
 			SupportsPlugin:     true,
@@ -802,26 +811,6 @@ func installPiExtension(tool DetectedTool) (string, error) {
 	return target, nil
 }
 
-func installOpenCodePlugin(tool DetectedTool) (string, error) {
-	baseDir := filepath.Dir(tool.PreferredTarget)
-	if baseDir == "." || baseDir == "" {
-		home, err := userHomeDir()
-		if err != nil {
-			return "", err
-		}
-		baseDir = filepath.Join(home, ".config", "opencode")
-	}
-
-	target := filepath.Join(baseDir, "plugins", "build-brief.ts")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(target, []byte(openCodePluginSource()), 0o644); err != nil {
-		return "", err
-	}
-	return target, nil
-}
-
 func installClaudePlugin(tool DetectedTool) (string, error) {
 	if strings.TrimSpace(tool.DetectedBinary) == "" {
 		return "", errors.New("claude binary not found in PATH")
@@ -995,54 +984,6 @@ func piExtensionSource() string {
 		`  });`,
 		`}`,
 	}
-	return strings.Join(lines, "\n") + "\n"
-}
-
-func openCodePluginSource() string {
-	lines := []string{
-		`import type { Plugin } from "@opencode-ai/plugin"`,
-		``,
-		`// build-brief OpenCode plugin — rewrites routine Gradle shell commands`,
-		`// to build-brief before execution.`,
-		`//`,
-		`// All rewrite logic lives in "build-brief rewrite" so other CLIs can`,
-		`// reuse the same behavior without duplicating parsing rules here.`,
-		``,
-		`export const BuildBriefOpenCodePlugin: Plugin = async ({ $ }) => {`,
-		`  try {`,
-		`    await $` + "`command -v build-brief`" + `.quiet()`,
-		`  } catch {`,
-		`    console.warn("[build-brief] build-brief binary not found in PATH — plugin disabled")`,
-		`    return {}`,
-		`  }`,
-		``,
-		`  return {`,
-		`    "tool.execute.before": async (input, output) => {`,
-		`      const tool = String(input?.tool ?? "").toLowerCase()`,
-		`      if (tool !== "bash" && tool !== "shell") return`,
-		``,
-		`      const args = output?.args`,
-		`      if (!args || typeof args !== "object") return`,
-		``,
-		`      const command = (args as Record<string, unknown>).command`,
-		`      if (typeof command !== "string" || !command.trim()) return`,
-		``,
-		`      try {`,
-		`        const result = await $` + "`build-brief rewrite ${command}`" + `.quiet().nothrow()`,
-		`        if (result.exitCode !== 0) return`,
-		``,
-		`        const rewritten = String(result.stdout).replace(/\n$/, "")`,
-		`        if (rewritten && rewritten !== command) {`,
-		`          ;(args as Record<string, unknown>).command = rewritten`,
-		`        }`,
-		`      } catch {`,
-		`        // Rewrite failed — pass through unchanged.`,
-		`      }`,
-		`    },`,
-		`  }`,
-		`}`,
-	}
-
 	return strings.Join(lines, "\n") + "\n"
 }
 
