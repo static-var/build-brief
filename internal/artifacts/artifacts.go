@@ -528,16 +528,16 @@ var artifactRoots = []artifactRoot{
 func MayContainHint(lower string) bool {
 	for {
 		dot := strings.IndexByte(lower, '.')
-		if dot < 0 {
+		if dot < 0 || dot+1 >= len(lower) {
 			return false
 		}
-		lower = lower[dot:]
-		for _, extension := range hintExtensions {
-			if strings.HasPrefix(lower, extension) {
+		rest := lower[dot:]
+		for _, extension := range hintExtensionsByFirstByte[rest[1]] {
+			if strings.HasPrefix(rest, extension) {
 				return true
 			}
 		}
-		lower = lower[1:]
+		lower = rest[1:]
 	}
 }
 
