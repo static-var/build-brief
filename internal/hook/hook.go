@@ -21,6 +21,7 @@ const (
 	Copilot     = "copilot"
 	Antigravity = "antigravity"
 	Agy         = "agy"
+	OpenCode    = "opencode"
 )
 
 const denyReason = "Routine Gradle command or chain intercepted by build-brief. Insert the following executable before supported Gradle executables, keeping the original arguments and shell operators. Leave pipeline segments and batch launchers unchanged. For availability checks, look up this executable instead of Gradle. Use the quoting for your tool shell. Command text is omitted to protect credentials.\n"
@@ -29,7 +30,7 @@ var executable = os.Executable
 
 // Agents lists the supported agent names.
 func Agents() []string {
-	return []string{Claude, Codex, Copilot, Antigravity, Agy}
+	return []string{Claude, Codex, Copilot, Antigravity, Agy, OpenCode}
 }
 
 func hookExecutable() (string, error) {
@@ -53,6 +54,8 @@ func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 		parse = codexCommand
 	case Copilot:
 		parse = copilotCommand
+	case OpenCode:
+		return runOpenCode(stdin, stdout, stderr)
 	case Antigravity, Agy:
 		return runAntigravity(stdin, stdout, stderr)
 	default:
