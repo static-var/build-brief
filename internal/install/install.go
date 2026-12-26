@@ -1332,6 +1332,10 @@ func upsertInstructionBlock(path, block string, force bool) error {
 		return os.ErrNotExist
 	}
 
+	return os.WriteFile(path, instructionBlockContent(content, block), 0o644)
+}
+
+func instructionBlockContent(content, block string) []byte {
 	if strings.Contains(content, blockStart) && strings.Contains(content, blockEnd) {
 		start := strings.Index(content, blockStart)
 		end := strings.Index(content, blockEnd)
@@ -1345,7 +1349,7 @@ func upsertInstructionBlock(path, block string, force bool) error {
 		content = strings.TrimRight(content, "\n") + "\n\n" + block + "\n"
 	}
 
-	return os.WriteFile(path, []byte(content), 0o644)
+	return []byte(content)
 }
 
 func pathExists(path string) bool {
