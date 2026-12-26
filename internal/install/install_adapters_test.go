@@ -51,7 +51,7 @@ func TestOpenCodeAdaptersUseInstalledBinary(t *testing.T) {
 	binary := filepath.Join(dir, "build brief $test")
 	const stub = `#!/bin/sh
 [ "$1" = hook ] && [ "$2" = opencode ] && [ "$#" = 2 ] || exit 1
-printf 'wrapped '
+printf 'wrapped %s ' "$PWD"
 cat
 `
 	if err := os.WriteFile(binary, []byte(stub), 0700); err != nil {
@@ -60,22 +60,32 @@ cat
 	const check = `import assert from "node:assert/strict"
 import plugin from "./opencode.ts"
 let before
-await plugin.setup({ tool: { hook: async (name, fn) => {
-  assert.equal(name, "execute.before")
+await plugin.setup({ shell: { hook: async (name, fn) => {
+  assert.equal(name, "create.before")
   before = fn
 } } })
-const v1 = await plugin.server()
+const cwd = import.meta.dir
+const v1 = await plugin.server({ directory: cwd })
+v1.config({ shell: "/bin/bash" })
 const command = "gradle test -Pnote='a|b' value\\ "
 for (const call of [
-  (input) => before({ tool: "shell", input }),
+  (input) => before(input),
   (args) => v1["tool.execute.before"]({ tool: "bash" }, { args })
 ]) {
-  const args = { command }
+  const args = { command, cwd, shell: "/bin/zsh" }
   await call(args)
-  assert.equal(args.command, "wrapped " + command)
+  assert.equal(args.command, "wrapped " + cwd + " " + command)
+}
+for (const args of [
+  { command, cwd, shell: "pwsh" },
+  { command, cwd: cwd + "/missing", shell: "bash" },
+  { command, cwd, shell: "unknown" },
+]) {
+  await before(args)
+  assert.equal(args.command, command)
 }
 const other = { command }
-await before({ tool: "read", input: other })
+await v1["tool.execute.before"]({ tool: "read" }, { args: other })
 assert.equal(other.command, command)
 `
 	for name, source := range map[string]string{"opencode.ts": openCodePluginSource(binary), "check.ts": check} {

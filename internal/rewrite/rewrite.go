@@ -62,6 +62,10 @@ func ShellCommandWithExecutable(command, executable string) (string, bool) {
 // lookups untouched so a conditional command still tests for Gradle itself.
 func GradleInvocations(command, executable string) (string, bool) {
 	if runtime.GOOS == "windows" {
+		// PowerShell also treats typographic single quotes as delimiters.
+		if strings.ContainsAny(executable, "‘’‚‛") {
+			return command, false
+		}
 		return shellCommand(command, PowerShellExecutable(executable), "", '`')
 	}
 	return shellCommand(command, ShellExecutable(executable), "", '\\')
