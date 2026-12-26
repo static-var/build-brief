@@ -1210,7 +1210,58 @@ func TestRecordRunRedactsUnrecoverableLegacySensitiveLabels(t *testing.T) {
 	}
 }
 
-func setTrackingEnv(t *testing.T) string {
+func BenchmarkGainsHistory(b *testing.B) {
+	setTrackingEnv(b)
+	path, err := dbPath()
+	if err != nil {
+		b.Fatal(err)
+	}
+	now := time.Now()
+	commands := []string{"gradlew test", "gradlew :app:assembleDebug", "gradle check", "gradlew lint"}
+	records := make([]Record, 10000)
+	for i := range records {
+		records[i] = Record{
+			Timestamp:   now.Add(-time.Duration(i) * time.Minute),
+			ProjectPath: "/project", Command: commands[i%len(commands)], Mode: "human",
+			Success: true, RawTokens: 2000, EmittedTokens: 100, SavedTokens: 1900,
+		}
+	}
+	if err := writeRecords(path, records); err != nil {
+		b.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("report", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			report, err := LoadReport("", true)
+			if err != nil || report.Summary.TotalCommands != len(records) || len(report.Recent) != recentLimit {
+				b.Fatalf("got %d commands, %d recent, %v", report.Summary.TotalCommands, len(report.Recent), err)
+			}
+		}
+	})
+	b.Run("record", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			b.StopTimer()
+			if err := os.WriteFile(path, original, 0o600); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+			if err := RecordRun(records[0]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		got, err := loadRecords(path)
+		if err != nil || len(got) != len(records)+1 {
+			b.Fatalf("got %d records, %v", len(got), err)
+		}
+	})
+}
+
+func setTrackingEnv(t testing.TB) string {
 	t.Helper()
 	home := t.TempDir()
 	configDir := filepath.Join(home, ".config")

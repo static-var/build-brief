@@ -781,7 +781,6 @@ func TestRunPreservesNonzeroGradleExitCodeWhenLogPruningFails(t *testing.T) {
 }
 
 func TestRunContinuesAfterTokenEstimationFailureOnSuccess(t *testing.T) {
-	setAppTrackingEnv(t)
 	failRawTokenEstimation(t)
 
 	projectDir := t.TempDir()
@@ -815,7 +814,6 @@ func TestRunContinuesAfterTokenEstimationFailureOnSuccess(t *testing.T) {
 }
 
 func TestRunContinuesAfterTokenEstimationFailureOnGradleFailure(t *testing.T) {
-	setAppTrackingEnv(t)
 	failRawTokenEstimation(t)
 
 	projectDir := t.TempDir()
@@ -862,8 +860,10 @@ func failRawTokenEstimation(t *testing.T) {
 func setAppTrackingEnv(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
+	configDir := filepath.Join(home, ".config")
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("AppData", configDir)
 }
 
 func readLastTrackedRecord(t *testing.T) tracking.Record {
@@ -909,6 +909,7 @@ func assertPruningWarning(t *testing.T, stderr string) {
 
 func appGradleCommand(t *testing.T, stdout, stderr string, exitCode int) string {
 	t.Helper()
+	setAppTrackingEnv(t)
 	originalRunGradle := runGradle
 	runGradle = func(ctx context.Context, command gradle.Command, logDir string, opts runner.Options) (runner.Result, error) {
 		command.Args = []string{"-test.run=TestAppGradleHelper$"}
@@ -1219,7 +1220,6 @@ const invalidAppConfig = `{
 
 func runAppBuild(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	setAppTrackingEnv(t)
 	scriptPath := appGradleCommand(t, "External result https://example.test/result\nBUILD SUCCESSFUL in 1s\n", "", 0)
 	args = append(args, "--gradle", scriptPath, "test")
 
