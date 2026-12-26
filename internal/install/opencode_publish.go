@@ -3,7 +3,6 @@ package install
 import (
 	"crypto/rand"
 	"encoding/json"
-	"io"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -42,10 +41,7 @@ func publishOpenCodePlugin(config, plugins *pluginDir, base, name string, old []
 			bin.root.Remove(fresh)
 		}
 	}()
-	_, err = io.Copy(f, image)
-	if err == nil && runtime.GOOS != "windows" {
-		err = f.Chmod(0700)
-	}
+	err = writeOpenCodeHelper(f, image)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

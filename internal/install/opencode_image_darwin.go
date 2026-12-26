@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const noExecMount = unix.MNT_NOEXEC
+
 func openRunningImage() (*os.File, error) {
 	path, err := hookExecutable()
 	if err != nil {

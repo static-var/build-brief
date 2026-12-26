@@ -2,7 +2,13 @@
 
 package install
 
-import "os"
+import (
+	"os"
+
+	"golang.org/x/sys/unix"
+)
+
+const noExecMount = unix.ST_NOEXEC
 
 func openRunningImage() (*os.File, error) {
 	f, err := os.Open("/proc/self/exe")
