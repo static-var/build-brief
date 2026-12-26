@@ -12,7 +12,9 @@ import (
 )
 
 //go:embed opencode.ts
-var openCodeTemplate string
+var embeddedOpenCodeTemplate string
+
+var openCodeTemplate = strings.ReplaceAll(embeddedOpenCodeTemplate, "\r\n", "\n")
 
 func openCodePluginSource(binary string) string {
 	quoted, _ := json.Marshal(binary)
@@ -142,7 +144,8 @@ func removeLegacyOpenCodePlugin(home, base, name string) error {
 // Compare the entire generated adapter, allowing only the installed binary to vary.
 func generatedOpenCodePlugin(content []byte) bool {
 	const prefix = "\nconst binary = "
-	before, rest, embedded := strings.Cut(string(content), prefix)
+	source := strings.ReplaceAll(string(content), "\r\n", "\n")
+	before, rest, embedded := strings.Cut(source, prefix)
 	if embedded {
 		literal, after, ok := strings.Cut(rest, "\n")
 		var path string
@@ -160,7 +163,7 @@ func generatedOpenCodePlugin(content []byte) bool {
 		return fmt.Sprintf("%x", sha256.Sum256([]byte(template))) == "ca3bb674c3c634630a24a9bf9391149f73bbc1ee1dccc03dc429bcada9db58bd"
 	}
 	// Released adapters before v0.3 used PATH and had no installation-specific fields.
-	switch fmt.Sprintf("%x", sha256.Sum256(content)) {
+	switch fmt.Sprintf("%x", sha256.Sum256([]byte(source))) {
 	case "c69b320e6f018dc1242d7fed370c1b1f2d187a3568a42d468f3b1028cee7cf2f", // through v0.2.0
 		"dbf0f993c145825d63fa5daea9cece8d591f92821032ad5a7dd225bc7a8819b2", // v0.2.1
 		"df64690df69bbc7327cd55f2f48e38c3d840f985a3978e5bfd0a5f63cb6ed4c7": // before v0.3.0

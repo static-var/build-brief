@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -105,10 +106,16 @@ func TestOpenCodeInstallRejectsLinkedFiles(t *testing.T) {
 func TestOpenCodeRecognizesOnlyGeneratedAdapters(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quoted & \"location\"", "build-brief")
 	original := openCodePluginSource(path)
-	if !generatedOpenCodePlugin([]byte(original)) {
-		t.Fatal("failed to recognize the generated adapter")
+	if strings.Contains(original, "\r") {
+		t.Fatal("adapter source depends on checkout line endings")
 	}
-	for _, custom := range []string{original + "// local change", openCodePluginSource("relative"), openCodePluginSource(""), openCodeTemplate} {
+	windows := strings.ReplaceAll(original, "\n", "\r\n")
+	for _, source := range []string{original, windows} {
+		if !generatedOpenCodePlugin([]byte(source)) {
+			t.Fatal("failed to recognize the generated adapter")
+		}
+	}
+	for _, custom := range []string{original + "// local change", windows + "// local change", openCodePluginSource("relative"), openCodePluginSource(""), openCodeTemplate} {
 		if generatedOpenCodePlugin([]byte(custom)) {
 			t.Fatal("mistook an edited or invalid adapter for a managed one")
 		}
