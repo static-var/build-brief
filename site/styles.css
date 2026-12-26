@@ -322,7 +322,7 @@ tbody th{font-weight:600}
   h1 span{display:inline}
   section,.close,.result,.opening{padding:14pt 0!important}
   [role=tabpanel][hidden]{display:block!important}
-  .pair pre{max-height:none;white-space:pre-wrap;overflow:visible}
+  .pair pre{max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;overflow:visible}
   .blocks{fill:#000}
   details::details-content{display:block;content-visibility:visible;block-size:auto}
 }
