@@ -16,12 +16,16 @@ func pluginDirectoryInfo(root *os.Root) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer dir.Close()
+	return pluginPathInfo(dir, false)
+}
+
+func pluginPathInfo(dir *os.File, ancestor bool) (os.FileInfo, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPluginHandle(dir, user.User.Sid); err != nil {
-		return nil, fmt.Errorf("unsafe plugin directory %s: %w", root.Name(), err)
+	if err := checkPluginHandle(dir, user.User.Sid, ancestor); err != nil {
+		return nil, fmt.Errorf("unsafe plugin path %s: %w", dir.Name(), err)
 	}
 	return dir.Stat()
 }
@@ -63,7 +67,7 @@ func createPluginFile(root *os.Root, name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "create", Path: name, Err: err}
 	}
 	file := os.NewFile(uintptr(handle), name)
-	if err := checkPluginHandle(file, user.User.Sid); err != nil {
+	if err := checkPluginHandle(file, user.User.Sid, false); err != nil {
 		file.Close()
 		root.Remove(name)
 		return nil, fmt.Errorf("unsafe plugin file %s: %w", name, err)
@@ -71,19 +75,21 @@ func createPluginFile(root *os.Root, name string) (*os.File, error) {
 	return file, nil
 }
 
-func checkPluginHandle(file *os.File, user *windows.SID) error {
+func checkPluginHandle(file *os.File, user *windows.SID, ancestor bool) error {
 	sd, err := windows.GetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
-	return checkPluginACL(sd, user)
+	return checkPluginACL(sd, user, ancestor)
 }
 
-func checkPluginACL(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID) error {
+func checkPluginACL(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID, ancestor bool) error {
+	// The system volume and Program Files can be owned by TrustedInstaller.
+	const trustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 	trusted := func(sid *windows.SID) bool {
 		return sid != nil && (sid.Equals(user) || sid.IsWellKnown(windows.WinLocalSystemSid) ||
-			sid.IsWellKnown(windows.WinBuiltinAdministratorsSid))
+			sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) || (ancestor && sid.String() == trustedInstaller))
 	}
 	owner, _, err := sd.Owner()
 	if err != nil {
@@ -101,16 +107,19 @@ func checkPluginACL(sd *windows.SECURITY_DESCRIPTOR, user *windows.SID) error {
 	}
 
 	const fileDeleteChild = 0x0040
-	const modify = windows.GENERIC_ALL | windows.GENERIC_WRITE | windows.DELETE |
+	modify := windows.ACCESS_MASK(windows.GENERIC_ALL | windows.GENERIC_WRITE | windows.DELETE |
 		windows.WRITE_DAC | windows.WRITE_OWNER | windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA |
-		windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES | fileDeleteChild
-	// Include inherit-only grants because child directories can inherit them.
+		windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES | fileDeleteChild)
+	if ancestor {
+		// The right to create a sibling cannot replace an existing child.
+		modify &^= windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA
+	}
 	for i := range dacl.AceCount {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
 			return err
 		}
-		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE {
+		if ace.Header.AceType == windows.ACCESS_DENIED_ACE_TYPE || (ancestor && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0) {
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {

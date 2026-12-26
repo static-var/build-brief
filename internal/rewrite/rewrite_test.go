@@ -371,3 +371,13 @@ func TestShellCommandRewritesGradleWithBuildBriefArgument(t *testing.T) {
 		t.Fatalf("ShellCommand = %q, %t; want %q", got, changed, want)
 	}
 }
+
+func TestWindowsGradleInvocationsSkipAmbiguousExecutable(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows command rendering")
+	}
+	const original = "gradle test"
+	if cmd, changed := GradleInvocations(original, `C:\someone’s tools\build-brief.exe`); changed || cmd != original {
+		t.Fatalf("unexpected rewrite %q", cmd)
+	}
+}

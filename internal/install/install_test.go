@@ -347,7 +347,8 @@ func TestInstallGlobalCreatesOpenCodePluginWithoutAgentsFile(t *testing.T) {
 		runRTKHelp = original
 	})
 
-	dir := t.TempDir()
+	dir := openCodeTestHome(t)
+	setFakeHome(t, dir)
 	target := filepath.Join(dir, "opencode", "AGENTS.md")
 
 	installed, failures := InstallGlobal([]DetectedTool{
@@ -375,7 +376,7 @@ func TestInstallGlobalCreatesOpenCodePluginWithoutAgentsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read plugin: %v", err)
 	}
-	if !strings.Contains(string(content), "build-brief rewrite") {
+	if !strings.Contains(string(content), `["hook", "opencode"]`) {
 		t.Fatalf("expected rewrite delegation in plugin, got %q", string(content))
 	}
 	if strings.Contains(string(content), "RTK") {
@@ -779,7 +780,8 @@ func TestInstallGlobalUpdatesOpenCodeAgentsAndPlugin(t *testing.T) {
 		runRTKHelp = original
 	})
 
-	dir := t.TempDir()
+	dir := openCodeTestHome(t)
+	setFakeHome(t, dir)
 	target := filepath.Join(dir, "opencode", "AGENTS.md")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -1227,6 +1229,8 @@ func TestDetectGlobalToolsDetectsCodexAppDirectory(t *testing.T) {
 }
 
 func TestKnownToolsUseOpenCodeConfigTargets(t *testing.T) {
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	tools, err := knownTools()
 	if err != nil {
 		t.Fatalf("knownTools: %v", err)
@@ -1304,4 +1308,36 @@ func setFakeHome(t *testing.T, home string) {
 		userHomeDir = originalHome
 		userConfigDir = originalConfig
 	})
+}
+
+func TestOpenCodeDetectsDesktopConfig(t *testing.T) {
+	home := t.TempDir()
+	setFakeHome(t, home)
+	t.Setenv("PATH", home)
+	xdg := filepath.Join(home, "xdg")
+	custom := filepath.Join(home, "custom")
+	for _, tc := range []struct{ config, xdg, want string }{
+		{"", "", filepath.Join(home, ".config", "opencode")},
+		{"", xdg, filepath.Join(xdg, "opencode")},
+		{custom, xdg, custom},
+	} {
+		t.Setenv("OPENCODE_CONFIG_DIR", tc.config)
+		t.Setenv("XDG_CONFIG_HOME", tc.xdg)
+		if err := os.MkdirAll(tc.want, 0700); err != nil {
+			t.Fatal(err)
+		}
+		tools, err := DetectGlobalTools()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, tool := range tools {
+			if tool.Tool.ID == "opencode" && tool.PreferredTarget == filepath.Join(tc.want, "AGENTS.md") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("did not detect OpenCode in %s: %+v", tc.want, tools)
+		}
+	}
 }

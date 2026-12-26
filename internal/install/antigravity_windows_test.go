@@ -36,7 +36,7 @@ func TestAntigravityPluginDirectoryACL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := checkPluginACL(sd, user); (err == nil) != tc.safe {
+			if err := checkPluginACL(sd, user, false); (err == nil) != tc.safe {
 				t.Fatalf("expected safe=%v, got %v", tc.safe, err)
 			}
 		})
@@ -55,13 +55,13 @@ func TestAntigravityRejectsUnrestrictedDirectory(t *testing.T) {
 	if err := sd.SetOwner(user, false); err != nil {
 		t.Fatal(err)
 	}
-	if checkPluginACL(sd, user) == nil {
+	if checkPluginACL(sd, user, false) == nil {
 		t.Error("accepted a missing DACL")
 	}
 	if err := sd.SetDACL(nil, true, false); err != nil {
 		t.Fatal(err)
 	}
-	if checkPluginACL(sd, user) == nil {
+	if checkPluginACL(sd, user, false) == nil {
 		t.Error("accepted a null DACL")
 	}
 }
@@ -130,5 +130,28 @@ func TestAntigravityCreatesPrivateFileWithoutInheritance(t *testing.T) {
 	}
 	if data, err := root.ReadFile("hooks.json"); err != nil || string(data) != "original" {
 		t.Fatalf("published file %q, %v", data, err)
+	}
+}
+
+func TestPluginAncestorPermissions(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		rights string
+		safe   bool
+	}{
+		{"0x06", true},  // create a sibling
+		{"0x40", false}, // delete a child
+		{"SD", false},   // delete this directory
+	} {
+		sd, err := windows.SecurityDescriptorFromString("O:SYD:(A;;" + tc.rights + ";;;AU)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkPluginACL(sd, user.User.Sid, true); (err == nil) != tc.safe {
+			t.Fatalf("unexpected result for %s: %v", tc.rights, err)
+		}
 	}
 }

@@ -405,9 +405,9 @@ func TestRunPrintsHelp(t *testing.T) {
 		"Only existing global instruction files are updated; supported tools may also install managed plugin/extension files.",
 		"Must be used by itself; do not combine it with --install or --install-force.",
 		"including chained `&&`, `||`, and `;` segments.",
-		"Intended for hooks/plugins such as the OpenCode tool.execute.before hook.",
+		"Use this command to preview a shell command rewrite.",
 		"Antigravity (agy)",
-		"build-brief hook <claude|codex|copilot|antigravity|agy>",
+		"build-brief hook <claude|codex|copilot|antigravity|agy|opencode>",
 	} {
 		if !strings.Contains(help, expected) {
 			t.Fatalf("expected help to contain %q, got %q", expected, help)
