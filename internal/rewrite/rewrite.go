@@ -35,23 +35,17 @@ func HasPowerShellStopParsing(command string) bool {
 	return false
 }
 
-// AmbiguousPipeline reports whether the two shells disagree on which
-// segments are pipelines, or one cannot safely parse the command.
+// AmbiguousPipeline checks that both shells see the same command
+// boundaries and pipelines when a command contains a pipe character.
 func AmbiguousPipeline(command string) bool {
 	if !strings.Contains(command, "|") {
 		return false
 	}
-	pipelines := func(parts []part) []string {
-		var found []string
-		for _, part := range parts {
-			if part.hasPipe {
-				found = append(found, strings.TrimSpace(part.text))
-			}
-		}
-		return found
-	}
 	bash, ps := splitCommandChain(command, '\\'), splitCommandChain(command, '`')
-	return bash == nil || ps == nil || !slices.Equal(pipelines(bash), pipelines(ps))
+	return bash == nil || ps == nil || !slices.EqualFunc(bash, ps, func(a, b part) bool {
+		a.text, b.text = trimShellSpace(a.text), trimShellSpace(b.text)
+		return a == b
+	})
 }
 
 func ShellCommand(command string) (string, bool) {
