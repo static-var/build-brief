@@ -168,7 +168,7 @@ func TestOpenCodeCustomProfileLeavesDefaultAndLegacyAlone(t *testing.T) {
 			}
 		}
 	}
-	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("OPENCODE_CONFIG_DIR", filepath.Join(home, ".config", "opencode")+string(filepath.Separator))
 	t.Setenv("XDG_CONFIG_HOME", "")
 	install()
 	if _, err := os.Stat(filepath.Join(home, ".opencode", "plugins", "build-brief.ts")); !os.IsNotExist(err) {

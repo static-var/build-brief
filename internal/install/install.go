@@ -584,6 +584,7 @@ func knownTools() ([]Tool, error) {
 		openCodeDir = filepath.Join(base, "opencode")
 	}
 
+	openCodeDir = filepath.Clean(openCodeDir)
 	openCodePaths := []string{openCodeDir}
 	openCodeTargets := []string{filepath.Join(openCodeDir, "AGENTS.md")}
 	if openCodeDir == filepath.Join(legacyConfigDir, "opencode") {
