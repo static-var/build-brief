@@ -373,6 +373,39 @@ func TestRunPrunesOlderCompletedLogs(t *testing.T) {
 	}
 }
 
+func TestPruneBreaksTiesByNameAndKeepsCurrentLog(t *testing.T) {
+	project, dir := t.TempDir(), t.TempDir()
+	prefix := fmt.Sprintf("build-brief-%08x-", projectHash(project))
+	stamp := time.Now().Add(-time.Hour)
+	write := func(name string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	partial := write(prefix + "pending.partial.log")
+	other := write("build-brief-other-project.log")
+	for i := maxProjectRawLogs; i >= 0; i-- {
+		write(fmt.Sprintf("%s%03d.log", prefix, i))
+	}
+	current := filepath.Join(dir, prefix+"000.log")
+	if err := pruneProjectRawLogs(dir, project, current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, prefix+"001.log")); !os.IsNotExist(err) {
+		t.Fatalf("expected first non-current log to be pruned, got %v", err)
+	}
+	for _, path := range []string{current, partial, other, filepath.Join(dir, prefix+"002.log")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRunPreservesExitCodeAndWritesLog(t *testing.T) {
 	projectDir := t.TempDir()
 	logDir := t.TempDir()
