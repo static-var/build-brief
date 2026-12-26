@@ -135,7 +135,7 @@ func TestCustomMatchLimitDocumentationMatchesExportedLimits(t *testing.T) {
 		t.Fatal("locate config test file")
 	}
 	root := filepath.Join(filepath.Dir(thisFile), "..", "..")
-	for _, path := range []string{filepath.Join(root, "README.md"), filepath.Join(root, "site", "index.html")} {
+	for _, path := range []string{filepath.Join(root, "README.md"), filepath.Join(root, "site", "index.html"), filepath.Join(root, "site", "llms.txt")} {
 		content, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
@@ -157,7 +157,7 @@ func TestGainsDocumentationStatesLocalRetentionBehavior(t *testing.T) {
 		t.Fatal("locate config test file")
 	}
 	root := filepath.Join(filepath.Dir(thisFile), "..", "..")
-	for _, path := range []string{filepath.Join(root, "README.md"), filepath.Join(root, "site", "index.html")} {
+	for _, path := range []string{filepath.Join(root, "README.md"), filepath.Join(root, "site", "index.html"), filepath.Join(root, "site", "llms.txt")} {
 		content, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)

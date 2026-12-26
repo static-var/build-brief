@@ -3,712 +3,581 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>build-brief | Reduce Gradle noise for humans and AI agents</title>
-  <meta name="description" content="build-brief wraps gradle and ./gradlew to cut noisy task output, surface failures, tests, and artifacts, and save context-window tokens for humans and AI agents.">
+  <title>build-brief | Short Gradle output for humans and AI agents</title>
+  <meta name="description" content="build-brief runs your Gradle build, saves the full log to disk and prints only the lines that matter: failures, tests, warnings and artifacts.">
   <meta name="robots" content="index,follow">
-  <meta name="theme-color" content="#07080a">
+  <meta name="theme-color" content="#14234a">
   <meta name="application-name" content="build-brief">
   <link rel="canonical" href="https://bb.staticvar.dev/">
-  <meta property="og:locale" content="en_US">
+  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/touch-icon.png">
+  <link rel="describedby" href="/llms.txt" type="text/markdown">
+  <link rel="alternate" href="/llms.txt" type="text/markdown" title="This page as Markdown">
+
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="build-brief">
-  <meta property="og:title" content="build-brief | Reduce Gradle noise for humans and AI agents">
-  <meta property="og:description" content="Turn noisy Gradle logs into concise summaries of failures, tests, artifacts, and real token savings so humans and AI agents keep their context for code, not task spam.">
+  <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://bb.staticvar.dev/">
-  <meta property="og:image" content="https://bb.staticvar.dev/build-brief-social-card.png">
+  <meta property="og:title" content="There’s an elephant in your terminal">
+  <meta property="og:description" content="build-brief runs your Gradle build, saves the full log and prints only the lines that matter, for you and your coding agent.">
+  <meta property="og:image" content="https://bb.staticvar.dev/social-card.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="build-brief social card showing Gradle noise fading into a concise summary for humans and AI agents">
+  <meta property="og:image:alt" content="A large apricot elephant made of Gradle log text on midnight blue, with the words: There’s an elephant in your terminal">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="build-brief | Reduce Gradle noise for humans and AI agents">
-  <meta name="twitter:description" content="Cut Gradle noise, surface failures/tests/artifacts, and reclaim context-window tokens for humans and AI coding agents.">
-  <meta name="twitter:image" content="https://bb.staticvar.dev/build-brief-social-card.png">
-  <meta name="twitter:image:alt" content="build-brief social card showing Gradle noise fading into a concise summary for humans and AI agents">
+  <meta name="twitter:title" content="There’s an elephant in your terminal">
+  <meta name="twitter:description" content="build-brief runs your Gradle build, saves the full log and prints only the lines that matter, for you and your coding agent.">
+  <meta name="twitter:image" content="https://bb.staticvar.dev/social-card.png">
+  <meta name="twitter:image:alt" content="A large apricot elephant made of Gradle log text on midnight blue, with the words: There’s an elephant in your terminal">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "build-brief",
+    "url": "https://bb.staticvar.dev/",
+    "description": "build-brief runs your Gradle build, saves the full log to disk and prints only the lines that matter.",
+    "image": "https://bb.staticvar.dev/social-card.png",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Linux, Windows",
+    "license": "https://github.com/static-var/build-brief/blob/main/LICENSE",
+    "sameAs": "https://github.com/static-var/build-brief",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
+
+  <link rel="preload" href="fonts/funnel-display.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/funnel-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="styles.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
-  <style>
-    body{font-family:'Inter',var(--sans)}
-    code,pre,.terminal,.terminal__body,.terminal__title,.terminal__label,
-    .topbar__logo,.hero__kicker,.section__kicker,.step__num,.badge,
-    .install-tab,.agent-card__name,.eco-pill,.gains-bar__label,
-    .gains-bar__value,.footer__logo,.faq__q::after,.topbar__cta,
-    .btn,.limit__icon{font-family:'JetBrains Mono',var(--mono)}
-  </style>
+  <script type="module" src="js/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#builds">Skip to content</a>
 
-<!-- ======================================================= -->
-<!-- TOP BAR                                                  -->
-<!-- ======================================================= -->
-<header class="topbar">
-  <div class="wrap topbar__inner">
-    <a href="#" class="topbar__logo">build<span>-</span>brief</a>
-    <nav>
-      <ul class="topbar__links">
-        <li><a href="#how">How it works</a></li>
-        <li><a href="#install">Install</a></li>
-        <li><a href="#agents">Agents</a></li>
-        <li><a href="#gains">Gains</a></li>
-        <li><a href="#faq">FAQ</a></li>
-      </ul>
+<header class="bar">
+  <a class="name" href="#top">build-brief</a>
+  <nav class="links" aria-label="Main">
+    <a href="#builds">Examples</a>
+    <a href="#how">How it works</a>
+    <a href="#agents">Agents</a>
+    <a href="#install">Install</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <a class="source" href="https://github.com/static-var/build-brief">GitHub</a>
+  <details class="menu">
+    <summary>Menu</summary>
+    <nav aria-label="Main, small screens">
+      <a href="#builds">Examples</a>
+      <a href="#how">How it works</a>
+      <a href="#agents">Agents</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/static-var/build-brief">GitHub</a>
     </nav>
-    <a href="https://github.com/static-var/build-brief" class="topbar__cta" target="_blank" rel="noopener">GitHub</a>
-    <button class="topbar__toggle" aria-label="Menu">&#9776;</button>
-  </div>
+  </details>
 </header>
 
-<!-- ======================================================= -->
-<!-- HERO                                                     -->
-<!-- ======================================================= -->
-<section class="hero">
-  <div class="wrap">
-    <p class="hero__kicker">Go CLI for Gradle</p>
-    <h1 class="hero__title">
-      Cut the noise from<br><em>every Gradle build.</em>
-    </h1>
-    <p class="hero__sub">
-      build-brief wraps <code>gradle</code> / <code>./gradlew</code>,
-      keeps the full raw log on disk, and replaces walls of task output
-      with a concise summary -- so you and your AI agents instantly see
-      what succeeded, what failed, and which warnings are worth your attention.
-    </p>
-    <div class="hero__actions">
-      <a href="#install" class="btn btn--primary">Install</a>
-      <a href="#how" class="btn btn--ghost">How it works</a>
-    </div>
-
-    <!-- Hero terminal: real build-brief human-mode output against vlr-gg -->
-    <div class="terminal fade-in">
-      <div class="terminal__bar">
-        <span class="terminal__dot terminal__dot--r"></span>
-        <span class="terminal__dot terminal__dot--y"></span>
-        <span class="terminal__dot terminal__dot--g"></span>
-        <span class="terminal__title">terminal -- build-brief :androidApp:clean :androidApp:assembleDebug</span>
+<main>
+<section class="story" id="top">
+  <div class="stage">
+    <canvas aria-hidden="true"></canvas>
+    <div class="opening">
+      <img class="bull" src="img/bull-letters.webp" width="900" height="1208" alt="An elephant facing you, drawn entirely with lines from a Gradle log" fetchpriority="high">
+      <h1><span>There’s an elephant</span> <span>in your terminal.</span></h1>
+      <div class="offer">
+        <p>build-brief runs your Gradle build, saves the full log and prints only the lines that matter.</p>
+        <a class="button" href="#install">Install build-brief</a>
       </div>
-      <div class="terminal__body"><span class="dim">$</span> <span class="brt">build-brief :androidApp:clean :androidApp:assembleDebug</span>
-
-<span class="grn">BUILD SUCCESSFUL</span> in 1s
-<span class="brt">Artifacts:</span>
-<span class="dim">  - APK: androidApp/build/outputs/apk/debug/androidApp-debug.apk (24.5 MB)</span>
-<span class="brt">Compilation outputs omitted:</span>
-<span class="dim">  - 1 generated source/codegen file updated.</span></div>
     </div>
-    <p style="font-family:var(--mono);font-size:.72rem;color:var(--text-dim);margin-top:.75rem;text-align:right">
-      414 lines of raw Gradle output &rarr; 5 lines printed.
-    </p>
-  </div>
-</section>
-
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- HOW IT WORKS                                             -->
-<!-- ======================================================= -->
-<section id="how" class="section-border">
-  <div class="wrap">
-    <p class="section__kicker fade-in">How it works</p>
-    <h2 class="section__title fade-in">Drop-in. Zero config.</h2>
-    <p class="section__lead fade-in">
-      Prefix your Gradle command. build-brief handles the rest.
-    </p>
-
-    <div class="steps">
-      <div class="step fade-in">
-        <span class="step__num">01</span>
-        <div>
-          <p class="step__title">Prefix the command</p>
-          <p class="step__body">
-            Replace <code>./gradlew build</code> with
-            <code>build-brief build</code>.
-            For Gradle options while preserving wrapper autodetection, use
-            <code>build-brief -- --stacktrace test</code>.
-          </p>
+    <div class="close">
+      <p>Gradle printed 475 lines.<br>The build passed.</p>
+    </div>
+    <div class="result">
+      <div class="result-words">
+        <h2>Same build,<br>seven lines.</h2>
+        <p>Gradle runs the same tasks and returns the same exit code. You read less.</p>
+        <div class="on-disk">
+          <span class="file-icon" aria-hidden="true"></span>
+          <p>All 475 lines are still on disk, in a log file you can open.</p>
         </div>
       </div>
-      <div class="step fade-in">
-        <span class="step__num">02</span>
-        <div>
-          <p class="step__title">Full log hits disk</p>
-          <p class="step__body">
-            Every line Gradle emits is written to a log file like
-            <code>build-brief-6c5b629d.latest.log</code>.
-            Control where with <code>--log-dir</code>. Nothing is lost.
-          </p>
-        </div>
-      </div>
-      <div class="step fade-in">
-        <span class="step__num">03</span>
-        <div>
-          <p class="step__title">Terminal gets the brief</p>
-          <p class="step__body">
-            Routine success stays concise: build status, warnings, build scan URLs,
-            generated output paths, and when build-brief can reliably extract them,
-            key outputs like artifact paths. Report-style commands such as
-            <code>tasks</code> and <code>dependencies</code> keep their report body.
-            Failure surfaces structured diagnostics: failed tasks, compiler errors,
-            and the raw log path. The Gradle exit code is always preserved.
-          </p>
-        </div>
+      <div class="result-picture">
+        <img class="calf" src="img/calf-letters.webp" width="800" height="562" alt="A small elephant calf, drawn with the same letters, walking on top of the short summary" loading="lazy">
+        <pre class="brief"><b class="ok">BUILD SUCCESSFUL in 3s</b>
+Artifacts scan: 1 discovered, 1 reported, 0 skipped
+Configuration cache entry reused.
+Artifacts:
+  - APK: androidApp/build/outputs/apk/debug/androidApp-debug.apk (30.3 MB)
+Compilation outputs omitted:
+  - 2 generated source/codegen files updated.</pre>
       </div>
     </div>
   </div>
 </section>
 
-<hr class="divider">
+<section class="builds" id="builds">
+  <div class="head">
+    <h2>Read both versions of the same build.</h2>
+    <p>Three real builds, run with build-brief 0.3.0. Pick one and compare what Gradle printed with what you would read.</p>
+  </div>
+  <div class="tabs" role="tablist" hidden aria-label="Recorded builds">
+    <button role="tab" id="tab-android" aria-controls="build-android" aria-selected="true">Android app</button>
+    <button role="tab" id="tab-tests" aria-controls="build-tests" aria-selected="false" tabindex="-1">Failing tests</button>
+    <button role="tab" id="tab-spring" aria-controls="build-spring" aria-selected="false" tabindex="-1">Spring Boot</button>
+  </div>
 
-<section class="section-border">
-  <div class="wrap">
-    <p class="section__kicker fade-in">CI</p>
-    <h2 class="section__title fade-in">Explicit when you need it.</h2>
-    <p class="section__lead fade-in">
-      Use <code>build-brief --ci test</code> to opt into CI behavior. It is never
-      inferred from the environment and keeps the normal human summary and Gradle exit code.
-      <code>--ci</code> rejects <code>--mode raw</code>.
-    </p>
-    <p class="section__lead fade-in">
-      With <code>GITHUB_ACTIONS=true</code>, human-summary lines beginning with <code>::</code>
-      are neutralized. Failed builds add one generic error annotation; partial failed summaries
-      add at most one generic warning. Successful builds add none. Annotations use a bounded
-      synthetic tool-level location, not a source location. They do not upload raw logs: add a
-      separate workflow artifact-upload step when the retained log is needed after the job.
-    </p>
+  <div class="build" id="build-android" role="tabpanel" aria-labelledby="tab-android">
+    <p class="command"><code>build-brief ./gradlew :androidApp:clean :androidApp:assembleDebug</code></p>
+    <div class="ticks many" aria-hidden="true"><i style="--n:475"></i><i style="--n:475;--keep:7"></i></div>
+    <div class="pair">
+      <figure>
+        <figcaption><b>475 lines</b> from Gradle</figcaption>
+        <pre class="raw" tabindex="0">Configuration on demand is an incubating feature.
+Reusing configuration cache.
+&gt; Task :core:androidPreBuild UP-TO-DATE
+&gt; Task :data:androidPreBuild UP-TO-DATE
+&gt; Task :domain:androidPreBuild UP-TO-DATE
+&gt; Task :androidApp:preBuild UP-TO-DATE
+&gt; Task :feature-player:androidPreBuild UP-TO-DATE
+&gt; Task :designsystem:androidPreBuild UP-TO-DATE
+&gt; Task :feature-rankings:androidPreBuild UP-TO-DATE
+&gt; Task :data:preAndroidMainBuild UP-TO-DATE
+&gt; Task :feature-matches:androidPreBuild UP-TO-DATE
+&gt; Task :feature-player:preAndroidMainBuild UP-TO-DATE
+&gt; Task :feature-matches:preAndroidMainBuild UP-TO-DATE
+&gt; Task :feature-about:androidPreBuild UP-TO-DATE
+&gt; Task :feature-events:androidPreBuild UP-TO-DATE
+&gt; Task :designsystem:preAndroidMainBuild UP-TO-DATE
+&gt; Task :androidApp:preDebugBuild UP-TO-DATE
+<i>… 444 more lines …</i>
+&gt; Task :androidApp:compileDebugKotlin FROM-CACHE
+&gt; Task :androidApp:compileDebugJavaWithJavac FROM-CACHE
+&gt; Task :androidApp:processDebugJavaRes
+&gt; Task :androidApp:mergeLibDexDebug FROM-CACHE
+&gt; Task :androidApp:dexBuilderDebug FROM-CACHE
+&gt; Task :androidApp:mergeProjectDexDebug FROM-CACHE
+&gt; Task :androidApp:mergeDebugJavaResource
+&gt; Task :androidApp:packageDebug
+&gt; Task :androidApp:assembleDebug
+&gt; Task :androidApp:createDebugApkListingFileRedirect
+
+<b class="ok">BUILD SUCCESSFUL in 3s</b>
+339 actionable tasks: 31 executed, 24 from cache, 284 up-to-date
+Configuration cache entry reused.</pre>
+      </figure>
+      <figure>
+        <figcaption><b>7 lines</b> from build-brief</figcaption>
+        <pre class="short" tabindex="0"><b class="ok">BUILD SUCCESSFUL in 3s</b>
+Artifacts scan: 1 discovered, 1 reported, 0 skipped
+Configuration cache entry reused.
+Artifacts:
+  - APK: androidApp/build/outputs/apk/debug/androidApp-debug.apk (30.3 MB)
+Compilation outputs omitted:
+  - 2 generated source/codegen files updated.</pre>
+      </figure>
+    </div>
+    <p class="note">The app is the multi-module version of <a href="https://github.com/static-var/vlr-gg">static-var/vlr-gg</a>. 444 of Gradle’s lines are left out here. The brief is complete.</p>
+  </div>
+
+  <div class="build" id="build-tests" role="tabpanel" aria-labelledby="tab-tests">
+    <p class="command"><code>build-brief test</code></p>
+    <div class="ticks" aria-hidden="true"><i style="--n:35"></i><i style="--n:35;--keep:21"></i></div>
+    <div class="pair">
+      <figure>
+        <figcaption><b>35 lines</b> from Gradle</figcaption>
+        <pre class="raw" tabindex="0">Starting a Gradle Daemon, 1 busy and 2 stopped Daemons could not be reused, use --status for details
+&gt; Task :compileJava UP-TO-DATE
+&gt; Task :processResources NO-SOURCE
+&gt; Task :classes UP-TO-DATE
+&gt; Task :compileTestJava UP-TO-DATE
+&gt; Task :processTestResources NO-SOURCE
+&gt; Task :testClasses UP-TO-DATE
+
+&gt; Task :test FAILED
+
+ExceptionTest &gt; throwsHelpfulException() FAILED
+    java.lang.IllegalStateException at ExceptionTest.java:8
+
+FailingTest &gt; intentionalFailure() FAILED
+    org.opentest4j.AssertionFailedError at FailingTest.java:10
+
+MultiFailureTest &gt; wrongGreeting() FAILED
+    org.opentest4j.AssertionFailedError at MultiFailureTest.java:10
+
+MultiFailureTest &gt; unexpectedException() FAILED
+    java.lang.IllegalArgumentException at MultiFailureTest.java:15
+
+8 tests completed, 4 failed
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':test'.
+&gt; There were failing tests. See the report at: file:///…/build/reports/tests/test/index.html
+
+* Try:
+&gt; Run with --scan to get full insights from a Build Scan (powered by Develocity).
+
+<b class="bad">BUILD FAILED in 2s</b>
+3 actionable tasks: 1 executed, 2 up-to-date</pre>
+      </figure>
+      <figure>
+        <figcaption><b>21 lines</b> from build-brief</figcaption>
+        <pre class="short" tabindex="0"><b class="bad">BUILD FAILED in 2s</b>
+WARNING: reducer summary partial for: important_lines
+Tests: 4 passed, 4 failed
+JUnit reports: 5 discovered, 5 parsed, 0 skipped
+Command: gradle --console=plain test
+Diagnosis: Test failure
+Evidence:
+  - There were failing tests. See the report at: file:///…/build/reports/tests/test/index.html
+  - * Try:
+  - Run with --scan to get full insights from a Build Scan (powered by Develocity)
+Next checks:
+  - Inspect the failing test report
+  - Use the test name to rerun the smallest failing test scope
+Failed tasks:
+  - :test
+Failed tests:
+  - ExceptionTest &gt; throwsHelpfulException()
+  - FailingTest &gt; intentionalFailure()
+  - MultiFailureTest &gt; wrongGreeting()
+  - MultiFailureTest &gt; unexpectedException()
+Raw log: /tmp/build-brief/build-brief-aa433b0f-3687921778.log</pre>
+      </figure>
+    </div>
+    <p class="note">A small JUnit project from the build-brief repository with tests that fail on purpose. When a build fails, you get more detail. Only the long file paths are shortened here.</p>
+  </div>
+
+  <div class="build" id="build-spring" role="tabpanel" aria-labelledby="tab-spring">
+    <p class="command"><code>build-brief clean build</code></p>
+    <div class="ticks" aria-hidden="true"><i style="--n:27"></i><i style="--n:27;--keep:13"></i></div>
+    <div class="pair">
+      <figure>
+        <figcaption><b>27 lines</b> from Gradle</figcaption>
+        <pre class="raw" tabindex="0">&gt; Task :clean
+&gt; Task :compileJava
+&gt; Task :processResources NO-SOURCE
+&gt; Task :classes
+&gt; Task :resolveMainClassName
+&gt; Task :bootJar
+&gt; Task :jar
+&gt; Task :assemble
+&gt; Task :compileTestJava
+&gt; Task :processTestResources NO-SOURCE
+&gt; Task :testClasses
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+&gt; Task :test
+&gt; Task :check
+&gt; Task :build
+
+[Incubating] Problems report is available at: file:///…/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.4/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+<b class="ok">BUILD SUCCESSFUL in 3s</b>
+7 actionable tasks: 7 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.4/userguide/configuration_cache_enabling.html</pre>
+      </figure>
+      <figure>
+        <figcaption><b>13 lines</b> from build-brief</figcaption>
+        <pre class="short" tabindex="0"><b class="ok">BUILD SUCCESSFUL in 3s</b>
+Tests: 2 passed, 0 failed
+Warnings: 3
+  - OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+  - Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+  - You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+JUnit reports: 2 discovered, 2 parsed, 0 skipped
+Artifacts scan: 2 discovered, 2 reported, 0 skipped
+Artifacts:
+  - JAR: build/libs/springboot-junit-smoke.jar (20.0 MB)
+  - JAR: build/libs/springboot-junit-smoke-plain.jar (1.8 KB)
+Compilation outputs omitted:
+  - 4 .class files generated.</pre>
+      </figure>
+    </div>
+    <p class="note">A one-module Spring Boot project. Small builds have less to cut, so the difference is smaller. Only the long file path is shortened here.</p>
   </div>
 </section>
 
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- BEFORE / AFTER                                           -->
-<!-- ======================================================= -->
-<section id="proof">
-  <div class="wrap">
-    <p class="section__kicker fade-in">Before & After</p>
-    <h2 class="section__title fade-in">Same build. Less noise.</h2>
-    <p class="section__lead fade-in">
-      A real 16-module Android/KMP project (<code>:androidApp:assembleDebug</code>).
-      Left: raw Gradle output from a clean assembleDebug run (414 lines).
-      Right: exactly what build-brief printed for that same command.
-    </p>
-
-    <div class="terminal-split fade-in">
-      <!-- BEFORE: real --mode raw output from vlr-gg, trimmed with ellipsis -->
-      <div class="terminal">
-        <div class="terminal__label terminal__label--before">
-          <span class="terminal__label-title">Before · Raw Gradle log</span>
-          <span class="terminal__label-meta">414 lines</span>
-        </div>
-        <div class="terminal__body">
-<span class="dim">Configuration on demand is an incubating feature.</span>
-<span class="dim">Reusing configuration cache.</span>
-
-<span class="dim">&gt; Task :domain:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :core:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :designsystem:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-events:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-rankings:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :androidApp:preBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-events:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-matches:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-player:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :androidApp:preDebugBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :data:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-about:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :core:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :domain:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :data:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :designsystem:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-events:generateAndroidMainEmptyResourceFiles UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-about:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-matches:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-news:androidPreBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-player:preAndroidMainBuild UP-TO-DATE</span>
-<span class="dim">&gt; Task :feature-rankings:preAndroidMainBuild UP-TO-DATE</span>
-
-<span class="acc">  ... 390+ additional lines omitted for layout ...</span>
-
-<span class="dim">&gt; Task :androidApp:mergeProjectDexDebug FROM-CACHE</span>
-<span class="dim">&gt; Task :androidApp:mergeExtDexDebug FROM-CACHE</span>
-<span class="dim">&gt; Task :androidApp:mergeDebugJavaResource</span>
-<span class="dim">&gt; Task :androidApp:packageDebug</span>
-<span class="dim">&gt; Task :androidApp:assembleDebug</span>
-<span class="dim">&gt; Task :androidApp:createDebugApkListingFileRedirect</span>
-
-<span class="grn">BUILD SUCCESSFUL</span> in 1s
-<span class="dim">267 actionable tasks: 30 executed, 23 from cache, 214 up-to-date</span>
-<span class="dim">Configuration cache entry reused.</span></div>
-      </div>
-      <!-- AFTER: real human-mode output from vlr-gg -->
-      <div class="terminal">
-        <div class="terminal__label terminal__label--after">
-          <span class="terminal__label-title">After · build-brief summary</span>
-          <span class="terminal__label-meta">5 lines</span>
-        </div>
-        <div class="terminal__body">
-<span class="grn">BUILD SUCCESSFUL</span> in 1s
-<span class="brt">Artifacts:</span>
-<span class="dim">  - APK: androidApp/build/outputs/apk/debug/androidApp-debug.apk (24.5 MB)</span>
-<span class="brt">Compilation outputs omitted:</span>
-<span class="dim">  - 1 generated source/codegen file updated.</span></div>
-      </div>
+<section class="how" id="how">
+  <h2>Put it in front of the command you already type.</h2>
+  <ul class="commands">
+    <li><code><mark>build-brief</mark> gradle build</code></li>
+    <li><code><mark>build-brief</mark> ./gradlew test</code></li>
+    <li><code><mark>build-brief</mark> test</code></li>
+  </ul>
+  <dl class="facts">
+    <div>
+      <dt>Your wrapper is found for you</dt>
+      <dd>Leave out <code>./gradlew</code> and build-brief uses the wrapper in your project folder, or <code>gradle</code> from your <code>PATH</code> if there is none. To pass Gradle options the same way, put them after two dashes: <code class="long">build-brief -- --stacktrace test</code></dd>
     </div>
-    <p class="fade-in" style="font-family:var(--mono);font-size:.68rem;color:var(--text-dim);margin-top:.75rem;line-height:1.6">
-      &#9656; These logs were generated from a real source code project using
-      <code style="font-size:inherit">build-brief</code> against
-      <a href="https://github.com/static-var/vlr-gg" style="color:var(--accent);text-decoration:underline" target="_blank" rel="noopener">static-var/vlr-gg</a>.
-      The public repo is the outward-facing project; the multi-module rewrite used for
-      these logs is newer internal development &mdash; not fake or mocked.
-      The after panel shows the exact 5 lines printed by a freshly built local copy
-      of the current source. The raw panel is trimmed for layout; the full log contained 414 lines across
-      androidApp, core, data, domain, designsystem, shared, and 10 feature modules.
-    </p>
+    <div>
+      <dt>The full log goes to a file</dt>
+      <dd>Every line Gradle prints is saved, and the last 20 logs of each project are kept. Choose the folder with <code>--log-dir</code> or <code>BUILD_BRIEF_LOG_DIR</code>.</dd>
+    </div>
+    <div>
+      <dt>The exit code is Gradle’s own</dt>
+      <dd>If Gradle exits with 1, build-brief exits with 1. Scripts, CI jobs and <code>&amp;&amp;</code> chains keep working.</dd>
+    </div>
+    <div>
+      <dt>Reports stay readable</dt>
+      <dd>Commands you run to read something, such as <code>tasks</code> and <code>dependencies</code>, keep their report, up to 128 lines. For longer ones, use <code>--mode raw</code>.</dd>
+    </div>
+  </dl>
+</section>
+
+<section class="failure" id="failures">
+  <div class="head">
+    <h2>When it breaks, you see why.</h2>
+    <p>This is the complete output for the failing test build above, with notes.</p>
+  </div>
+  <div class="notes" role="group" aria-label="Annotated build-brief output">
+    <div class="line"><pre><b class="bad">BUILD FAILED in 2s</b></pre><p>The result comes first.</p></div>
+    <div class="line"><pre>WARNING: reducer summary partial for: important_lines</pre><p>If the summary may be incomplete, it tells you.</p></div>
+    <div class="line"><pre>Tests: 4 passed, 4 failed
+JUnit reports: 5 discovered, 5 parsed, 0 skipped</pre><p>Test counts, read from the JUnit reports.</p></div>
+    <div class="line"><pre>Command: gradle --console=plain test</pre><p>The Gradle command that ran, with property values hidden.</p></div>
+    <div class="line"><pre>Diagnosis: Test failure
+Evidence:
+  - There were failing tests. See the report at: file:///…/build/reports/tests/test/index.html
+  - * Try:
+  - Run with --scan to get full insights from a Build Scan (powered by Develocity)</pre><p>The type of failure, and the lines that show it.</p></div>
+    <div class="line"><pre>Next checks:
+  - Inspect the failing test report
+  - Use the test name to rerun the smallest failing test scope</pre><p>What to try next.</p></div>
+    <div class="line"><pre>Failed tasks:
+  - :test</pre><p>The task that failed.</p></div>
+    <div class="line"><pre>Failed tests:
+  - ExceptionTest &gt; throwsHelpfulException()
+  - FailingTest &gt; intentionalFailure()
+  - MultiFailureTest &gt; wrongGreeting()
+  - MultiFailureTest &gt; unexpectedException()</pre><p>The failed tests, by name.</p></div>
+    <div class="line"><pre>Raw log: /tmp/build-brief/build-brief-aa433b0f-3687921778.log</pre><p>The full log, if you need more.</p></div>
+  </div>
+  <p class="also">build-brief also keeps compiler errors, build scan links, the paths of the files you built, and the locations of generated reports.</p>
+</section>
+
+<section class="agents" id="agents">
+  <div class="head">
+    <h2>Your coding agent stops reading task lists.</h2>
+    <p>Every line of build output fills your agent’s context window. The Android log above is about 7,300 tokens. The brief is about 70. That estimate is characters divided by four.</p>
+  </div>
+  <div class="agent-setup">
+    <div class="copyline"><code>build-brief --global</code><button type="button" hidden data-copy="build-brief --global">Copy command</button></div>
+    <p>It lists the AI tools it finds on your machine, and you choose which ones to set up. If a tool already has a global instruction file, build-brief adds its instructions there too. For one project, run <code>build-brief --install</code> in the folder with your <code>AGENTS.md</code>.</p>
+  </div>
+  <p class="again"><b>Run it again after an upgrade.</b> Most hooks point to the exact copy of build-brief that installed them. After you move or upgrade it, for example with Homebrew, run <code>build-brief --global</code> once more.</p>
+  <table class="tools">
+    <caption>Seven supported tools, and what happens when each runs plain Gradle</caption>
+    <thead><tr><th scope="col">Tool</th><th scope="col">What gets installed</th><th scope="col">Plain Gradle commands</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Claude Code</th><td>Plugin with a hook</td><td>Redirected to build-brief</td></tr>
+      <tr><th scope="row">Codex App &amp; CLI</th><td>Plugin with a hook</td><td>Redirected to build-brief</td></tr>
+      <tr><th scope="row">GitHub Copilot CLI</th><td>Plugin with a hook</td><td>Redirected to build-brief</td></tr>
+      <tr><th scope="row">OpenCode, desktop and CLI</th><td>Plugin</td><td>Rewritten. On Windows, only in OpenCode 2 with PowerShell</td></tr>
+      <tr><th scope="row">Pi Coding Agent</th><td>Extension</td><td>Rewritten</td></tr>
+      <tr><th scope="row">Antigravity App &amp; CLI (agy)</th><td>Plugin with a hook and its own rules</td><td>Rewritten on macOS and Linux. Redirected on Windows</td></tr>
+      <tr><th scope="row">Gemini CLI</th><td>Instructions only. Create <code>~/.gemini/GEMINI.md</code> first</td><td>Not changed</td></tr>
+    </tbody>
+  </table>
+  <p class="note">Rewritten: the command is changed before it runs. Redirected: the hook stops the plain command and tells the agent to run it with build-brief.</p>
+  <div class="turns">
+    <h3>What a command turns into</h3>
+    <dl>
+      <div><dt><code>./gradlew test</code></dt><dd><code><mark>build-brief</mark> ./gradlew test</code></dd></div>
+      <div><dt><code>gradle test &amp;&amp; gradle check</code></dt><dd><code><mark>build-brief</mark> gradle test &amp;&amp; <mark>build-brief</mark> gradle check</code></dd></div>
+      <div><dt><code>cd app &amp;&amp; ./gradlew lint</code></dt><dd><code>cd app &amp;&amp; <mark>build-brief</mark> ./gradlew lint</code></dd></div>
+      <div><dt><code>gradle test | tail</code></dt><dd><code>gradle test | tail</code></dd></div>
+    </dl>
+    <p class="note">These are real results from <code>build-brief rewrite</code> on macOS. Pipelines are left alone. On Windows, command chains are too.</p>
   </div>
 </section>
 
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- FAILURE CASE                                             -->
-<!-- ======================================================= -->
-<section id="failures">
-  <div class="wrap">
-    <p class="section__kicker fade-in">When builds fail</p>
-    <h2 class="section__title fade-in">Failures get the detail they need.</h2>
-    <p class="section__lead fade-in">
-      Routine successes stay terse. On failure, build-brief extracts
-      the failed tasks, compiler errors, and actionable diagnostics.
-    </p>
-
-    <div class="terminal fade-in">
-      <div class="terminal__bar">
-        <span class="terminal__dot terminal__dot--r"></span>
-        <span class="terminal__dot terminal__dot--y"></span>
-        <span class="terminal__dot terminal__dot--g"></span>
-        <span class="terminal__title">terminal -- build-brief build (failure)</span>
-      </div>
-      <div class="terminal__body"><span class="dim">$</span> <span class="brt">build-brief build</span>
-
-<span class="red">BUILD FAILED</span> in 8s
-<span class="dim">Command: gradlew --console=plain build</span>
-<span class="brt">Failed tasks:</span>
-  <span class="red">- :app:compileKotlin</span>
-<span class="brt">Highlights:</span>
-  <span class="red">- e: file:///.../Application.kt:15:25 Unresolved reference: serviceLocator</span>
-  <span class="red">- e: file:///.../Application.kt:22:9 Type mismatch: inferred type is String but Int was expected</span>
-  - <span class="dim">&gt; Task :app:compileKotlin FAILED</span>
-  - <span class="dim">FAILURE: Build failed with an exception.</span>
-  - <span class="brt">* What went wrong:</span>
-  - <span class="dim">Execution failed for task ':app:compileKotlin'.</span>
-  - <span class="dim">&gt; Compilation error. See log for more details</span>
-  - <span class="brt">* Try:</span>
-  - <span class="dim">&gt; Run with --stacktrace option to get the stack trace.</span>
-  - <span class="dim">&gt; Run with --info or --debug option to get more log output.</span>
-<span class="dim">Raw log: /tmp/build-brief/build-brief-33526f6a.latest.log</span></div>
+<section class="gains" id="gains">
+  <div class="gains-words">
+    <h2>About 77,200 tokens saved in 38 commands.</h2>
+    <p>Each block below stands for about 100 tokens of Gradle output, recorded over 21 days in March 2026. The bright ones are what build-brief printed.</p>
+  </div>
+  <figure class="scale">
+    <svg class="blocks" viewBox="0 0 538 148" role="img" aria-label="809 blocks stand for 80,925 tokens from Gradle. 38 of them are bright, for the 3,757 tokens build-brief printed."><path class="rest" d="M20 80h8v8h-8zM20 90h8v8h-8zM20 100h8v8h-8zM20 110h8v8h-8zM20 120h8v8h-8zM20 130h8v8h-8zM20 140h8v8h-8zM30 0h8v8h-8zM30 10h8v8h-8zM30 20h8v8h-8zM30 30h8v8h-8zM30 40h8v8h-8zM30 50h8v8h-8zM30 60h8v8h-8zM30 70h8v8h-8zM30 80h8v8h-8zM30 90h8v8h-8zM30 100h8v8h-8zM30 110h8v8h-8zM30 120h8v8h-8zM30 130h8v8h-8zM30 140h8v8h-8zM40 0h8v8h-8zM40 10h8v8h-8zM40 20h8v8h-8zM40 30h8v8h-8zM40 40h8v8h-8zM40 50h8v8h-8zM40 60h8v8h-8zM40 70h8v8h-8zM40 80h8v8h-8zM40 90h8v8h-8zM40 100h8v8h-8zM40 110h8v8h-8zM40 120h8v8h-8zM40 130h8v8h-8zM40 140h8v8h-8zM50 0h8v8h-8zM50 10h8v8h-8zM50 20h8v8h-8zM50 30h8v8h-8zM50 40h8v8h-8zM50 50h8v8h-8zM50 60h8v8h-8zM50 70h8v8h-8zM50 80h8v8h-8zM50 90h8v8h-8zM50 100h8v8h-8zM50 110h8v8h-8zM50 120h8v8h-8zM50 130h8v8h-8zM50 140h8v8h-8zM60 0h8v8h-8zM60 10h8v8h-8zM60 20h8v8h-8zM60 30h8v8h-8zM60 40h8v8h-8zM60 50h8v8h-8zM60 60h8v8h-8zM60 70h8v8h-8zM60 80h8v8h-8zM60 90h8v8h-8zM60 100h8v8h-8zM60 110h8v8h-8zM60 120h8v8h-8zM60 130h8v8h-8zM60 140h8v8h-8zM70 0h8v8h-8zM70 10h8v8h-8zM70 20h8v8h-8zM70 30h8v8h-8zM70 40h8v8h-8zM70 50h8v8h-8zM70 60h8v8h-8zM70 70h8v8h-8zM70 80h8v8h-8zM70 90h8v8h-8zM70 100h8v8h-8zM70 110h8v8h-8zM70 120h8v8h-8zM70 130h8v8h-8zM70 140h8v8h-8zM80 0h8v8h-8zM80 10h8v8h-8zM80 20h8v8h-8zM80 30h8v8h-8zM80 40h8v8h-8zM80 50h8v8h-8zM80 60h8v8h-8zM80 70h8v8h-8zM80 80h8v8h-8zM80 90h8v8h-8zM80 100h8v8h-8zM80 110h8v8h-8zM80 120h8v8h-8zM80 130h8v8h-8zM80 140h8v8h-8zM90 0h8v8h-8zM90 10h8v8h-8zM90 20h8v8h-8zM90 30h8v8h-8zM90 40h8v8h-8zM90 50h8v8h-8zM90 60h8v8h-8zM90 70h8v8h-8zM90 80h8v8h-8zM90 90h8v8h-8zM90 100h8v8h-8zM90 110h8v8h-8zM90 120h8v8h-8zM90 130h8v8h-8zM90 140h8v8h-8zM100 0h8v8h-8zM100 10h8v8h-8zM100 20h8v8h-8zM100 30h8v8h-8zM100 40h8v8h-8zM100 50h8v8h-8zM100 60h8v8h-8zM100 70h8v8h-8zM100 80h8v8h-8zM100 90h8v8h-8zM100 100h8v8h-8zM100 110h8v8h-8zM100 120h8v8h-8zM100 130h8v8h-8zM100 140h8v8h-8zM110 0h8v8h-8zM110 10h8v8h-8zM110 20h8v8h-8zM110 30h8v8h-8zM110 40h8v8h-8zM110 50h8v8h-8zM110 60h8v8h-8zM110 70h8v8h-8zM110 80h8v8h-8zM110 90h8v8h-8zM110 100h8v8h-8zM110 110h8v8h-8zM110 120h8v8h-8zM110 130h8v8h-8zM110 140h8v8h-8zM120 0h8v8h-8zM120 10h8v8h-8zM120 20h8v8h-8zM120 30h8v8h-8zM120 40h8v8h-8zM120 50h8v8h-8zM120 60h8v8h-8zM120 70h8v8h-8zM120 80h8v8h-8zM120 90h8v8h-8zM120 100h8v8h-8zM120 110h8v8h-8zM120 120h8v8h-8zM120 130h8v8h-8zM120 140h8v8h-8zM130 0h8v8h-8zM130 10h8v8h-8zM130 20h8v8h-8zM130 30h8v8h-8zM130 40h8v8h-8zM130 50h8v8h-8zM130 60h8v8h-8zM130 70h8v8h-8zM130 80h8v8h-8zM130 90h8v8h-8zM130 100h8v8h-8zM130 110h8v8h-8zM130 120h8v8h-8zM130 130h8v8h-8zM130 140h8v8h-8zM140 0h8v8h-8zM140 10h8v8h-8zM140 20h8v8h-8zM140 30h8v8h-8zM140 40h8v8h-8zM140 50h8v8h-8zM140 60h8v8h-8zM140 70h8v8h-8zM140 80h8v8h-8zM140 90h8v8h-8zM140 100h8v8h-8zM140 110h8v8h-8zM140 120h8v8h-8zM140 130h8v8h-8zM140 140h8v8h-8zM150 0h8v8h-8zM150 10h8v8h-8zM150 20h8v8h-8zM150 30h8v8h-8zM150 40h8v8h-8zM150 50h8v8h-8zM150 60h8v8h-8zM150 70h8v8h-8zM150 80h8v8h-8zM150 90h8v8h-8zM150 100h8v8h-8zM150 110h8v8h-8zM150 120h8v8h-8zM150 130h8v8h-8zM150 140h8v8h-8zM160 0h8v8h-8zM160 10h8v8h-8zM160 20h8v8h-8zM160 30h8v8h-8zM160 40h8v8h-8zM160 50h8v8h-8zM160 60h8v8h-8zM160 70h8v8h-8zM160 80h8v8h-8zM160 90h8v8h-8zM160 100h8v8h-8zM160 110h8v8h-8zM160 120h8v8h-8zM160 130h8v8h-8zM160 140h8v8h-8zM170 0h8v8h-8zM170 10h8v8h-8zM170 20h8v8h-8zM170 30h8v8h-8zM170 40h8v8h-8zM170 50h8v8h-8zM170 60h8v8h-8zM170 70h8v8h-8zM170 80h8v8h-8zM170 90h8v8h-8zM170 100h8v8h-8zM170 110h8v8h-8zM170 120h8v8h-8zM170 130h8v8h-8zM170 140h8v8h-8zM180 0h8v8h-8zM180 10h8v8h-8zM180 20h8v8h-8zM180 30h8v8h-8zM180 40h8v8h-8zM180 50h8v8h-8zM180 60h8v8h-8zM180 70h8v8h-8zM180 80h8v8h-8zM180 90h8v8h-8zM180 100h8v8h-8zM180 110h8v8h-8zM180 120h8v8h-8zM180 130h8v8h-8zM180 140h8v8h-8zM190 0h8v8h-8zM190 10h8v8h-8zM190 20h8v8h-8zM190 30h8v8h-8zM190 40h8v8h-8zM190 50h8v8h-8zM190 60h8v8h-8zM190 70h8v8h-8zM190 80h8v8h-8zM190 90h8v8h-8zM190 100h8v8h-8zM190 110h8v8h-8zM190 120h8v8h-8zM190 130h8v8h-8zM190 140h8v8h-8zM200 0h8v8h-8zM200 10h8v8h-8zM200 20h8v8h-8zM200 30h8v8h-8zM200 40h8v8h-8zM200 50h8v8h-8zM200 60h8v8h-8zM200 70h8v8h-8zM200 80h8v8h-8zM200 90h8v8h-8zM200 100h8v8h-8zM200 110h8v8h-8zM200 120h8v8h-8zM200 130h8v8h-8zM200 140h8v8h-8zM210 0h8v8h-8zM210 10h8v8h-8zM210 20h8v8h-8zM210 30h8v8h-8zM210 40h8v8h-8zM210 50h8v8h-8zM210 60h8v8h-8zM210 70h8v8h-8zM210 80h8v8h-8zM210 90h8v8h-8zM210 100h8v8h-8zM210 110h8v8h-8zM210 120h8v8h-8zM210 130h8v8h-8zM210 140h8v8h-8zM220 0h8v8h-8zM220 10h8v8h-8zM220 20h8v8h-8zM220 30h8v8h-8zM220 40h8v8h-8zM220 50h8v8h-8zM220 60h8v8h-8zM220 70h8v8h-8zM220 80h8v8h-8zM220 90h8v8h-8zM220 100h8v8h-8zM220 110h8v8h-8zM220 120h8v8h-8zM220 130h8v8h-8zM220 140h8v8h-8zM230 0h8v8h-8zM230 10h8v8h-8zM230 20h8v8h-8zM230 30h8v8h-8zM230 40h8v8h-8zM230 50h8v8h-8zM230 60h8v8h-8zM230 70h8v8h-8zM230 80h8v8h-8zM230 90h8v8h-8zM230 100h8v8h-8zM230 110h8v8h-8zM230 120h8v8h-8zM230 130h8v8h-8zM230 140h8v8h-8zM240 0h8v8h-8zM240 10h8v8h-8zM240 20h8v8h-8zM240 30h8v8h-8zM240 40h8v8h-8zM240 50h8v8h-8zM240 60h8v8h-8zM240 70h8v8h-8zM240 80h8v8h-8zM240 90h8v8h-8zM240 100h8v8h-8zM240 110h8v8h-8zM240 120h8v8h-8zM240 130h8v8h-8zM240 140h8v8h-8zM250 0h8v8h-8zM250 10h8v8h-8zM250 20h8v8h-8zM250 30h8v8h-8zM250 40h8v8h-8zM250 50h8v8h-8zM250 60h8v8h-8zM250 70h8v8h-8zM250 80h8v8h-8zM250 90h8v8h-8zM250 100h8v8h-8zM250 110h8v8h-8zM250 120h8v8h-8zM250 130h8v8h-8zM250 140h8v8h-8zM260 0h8v8h-8zM260 10h8v8h-8zM260 20h8v8h-8zM260 30h8v8h-8zM260 40h8v8h-8zM260 50h8v8h-8zM260 60h8v8h-8zM260 70h8v8h-8zM260 80h8v8h-8zM260 90h8v8h-8zM260 100h8v8h-8zM260 110h8v8h-8zM260 120h8v8h-8zM260 130h8v8h-8zM260 140h8v8h-8zM270 0h8v8h-8zM270 10h8v8h-8zM270 20h8v8h-8zM270 30h8v8h-8zM270 40h8v8h-8zM270 50h8v8h-8zM270 60h8v8h-8zM270 70h8v8h-8zM270 80h8v8h-8zM270 90h8v8h-8zM270 100h8v8h-8zM270 110h8v8h-8zM270 120h8v8h-8zM270 130h8v8h-8zM270 140h8v8h-8zM280 0h8v8h-8zM280 10h8v8h-8zM280 20h8v8h-8zM280 30h8v8h-8zM280 40h8v8h-8zM280 50h8v8h-8zM280 60h8v8h-8zM280 70h8v8h-8zM280 80h8v8h-8zM280 90h8v8h-8zM280 100h8v8h-8zM280 110h8v8h-8zM280 120h8v8h-8zM280 130h8v8h-8zM280 140h8v8h-8zM290 0h8v8h-8zM290 10h8v8h-8zM290 20h8v8h-8zM290 30h8v8h-8zM290 40h8v8h-8zM290 50h8v8h-8zM290 60h8v8h-8zM290 70h8v8h-8zM290 80h8v8h-8zM290 90h8v8h-8zM290 100h8v8h-8zM290 110h8v8h-8zM290 120h8v8h-8zM290 130h8v8h-8zM290 140h8v8h-8zM300 0h8v8h-8zM300 10h8v8h-8zM300 20h8v8h-8zM300 30h8v8h-8zM300 40h8v8h-8zM300 50h8v8h-8zM300 60h8v8h-8zM300 70h8v8h-8zM300 80h8v8h-8zM300 90h8v8h-8zM300 100h8v8h-8zM300 110h8v8h-8zM300 120h8v8h-8zM300 130h8v8h-8zM300 140h8v8h-8zM310 0h8v8h-8zM310 10h8v8h-8zM310 20h8v8h-8zM310 30h8v8h-8zM310 40h8v8h-8zM310 50h8v8h-8zM310 60h8v8h-8zM310 70h8v8h-8zM310 80h8v8h-8zM310 90h8v8h-8zM310 100h8v8h-8zM310 110h8v8h-8zM310 120h8v8h-8zM310 130h8v8h-8zM310 140h8v8h-8zM320 0h8v8h-8zM320 10h8v8h-8zM320 20h8v8h-8zM320 30h8v8h-8zM320 40h8v8h-8zM320 50h8v8h-8zM320 60h8v8h-8zM320 70h8v8h-8zM320 80h8v8h-8zM320 90h8v8h-8zM320 100h8v8h-8zM320 110h8v8h-8zM320 120h8v8h-8zM320 130h8v8h-8zM320 140h8v8h-8zM330 0h8v8h-8zM330 10h8v8h-8zM330 20h8v8h-8zM330 30h8v8h-8zM330 40h8v8h-8zM330 50h8v8h-8zM330 60h8v8h-8zM330 70h8v8h-8zM330 80h8v8h-8zM330 90h8v8h-8zM330 100h8v8h-8zM330 110h8v8h-8zM330 120h8v8h-8zM330 130h8v8h-8zM330 140h8v8h-8zM340 0h8v8h-8zM340 10h8v8h-8zM340 20h8v8h-8zM340 30h8v8h-8zM340 40h8v8h-8zM340 50h8v8h-8zM340 60h8v8h-8zM340 70h8v8h-8zM340 80h8v8h-8zM340 90h8v8h-8zM340 100h8v8h-8zM340 110h8v8h-8zM340 120h8v8h-8zM340 130h8v8h-8zM340 140h8v8h-8zM350 0h8v8h-8zM350 10h8v8h-8zM350 20h8v8h-8zM350 30h8v8h-8zM350 40h8v8h-8zM350 50h8v8h-8zM350 60h8v8h-8zM350 70h8v8h-8zM350 80h8v8h-8zM350 90h8v8h-8zM350 100h8v8h-8zM350 110h8v8h-8zM350 120h8v8h-8zM350 130h8v8h-8zM350 140h8v8h-8zM360 0h8v8h-8zM360 10h8v8h-8zM360 20h8v8h-8zM360 30h8v8h-8zM360 40h8v8h-8zM360 50h8v8h-8zM360 60h8v8h-8zM360 70h8v8h-8zM360 80h8v8h-8zM360 90h8v8h-8zM360 100h8v8h-8zM360 110h8v8h-8zM360 120h8v8h-8zM360 130h8v8h-8zM360 140h8v8h-8zM370 0h8v8h-8zM370 10h8v8h-8zM370 20h8v8h-8zM370 30h8v8h-8zM370 40h8v8h-8zM370 50h8v8h-8zM370 60h8v8h-8zM370 70h8v8h-8zM370 80h8v8h-8zM370 90h8v8h-8zM370 100h8v8h-8zM370 110h8v8h-8zM370 120h8v8h-8zM370 130h8v8h-8zM370 140h8v8h-8zM380 0h8v8h-8zM380 10h8v8h-8zM380 20h8v8h-8zM380 30h8v8h-8zM380 40h8v8h-8zM380 50h8v8h-8zM380 60h8v8h-8zM380 70h8v8h-8zM380 80h8v8h-8zM380 90h8v8h-8zM380 100h8v8h-8zM380 110h8v8h-8zM380 120h8v8h-8zM380 130h8v8h-8zM380 140h8v8h-8zM390 0h8v8h-8zM390 10h8v8h-8zM390 20h8v8h-8zM390 30h8v8h-8zM390 40h8v8h-8zM390 50h8v8h-8zM390 60h8v8h-8zM390 70h8v8h-8zM390 80h8v8h-8zM390 90h8v8h-8zM390 100h8v8h-8zM390 110h8v8h-8zM390 120h8v8h-8zM390 130h8v8h-8zM390 140h8v8h-8zM400 0h8v8h-8zM400 10h8v8h-8zM400 20h8v8h-8zM400 30h8v8h-8zM400 40h8v8h-8zM400 50h8v8h-8zM400 60h8v8h-8zM400 70h8v8h-8zM400 80h8v8h-8zM400 90h8v8h-8zM400 100h8v8h-8zM400 110h8v8h-8zM400 120h8v8h-8zM400 130h8v8h-8zM400 140h8v8h-8zM410 0h8v8h-8zM410 10h8v8h-8zM410 20h8v8h-8zM410 30h8v8h-8zM410 40h8v8h-8zM410 50h8v8h-8zM410 60h8v8h-8zM410 70h8v8h-8zM410 80h8v8h-8zM410 90h8v8h-8zM410 100h8v8h-8zM410 110h8v8h-8zM410 120h8v8h-8zM410 130h8v8h-8zM410 140h8v8h-8zM420 0h8v8h-8zM420 10h8v8h-8zM420 20h8v8h-8zM420 30h8v8h-8zM420 40h8v8h-8zM420 50h8v8h-8zM420 60h8v8h-8zM420 70h8v8h-8zM420 80h8v8h-8zM420 90h8v8h-8zM420 100h8v8h-8zM420 110h8v8h-8zM420 120h8v8h-8zM420 130h8v8h-8zM420 140h8v8h-8zM430 0h8v8h-8zM430 10h8v8h-8zM430 20h8v8h-8zM430 30h8v8h-8zM430 40h8v8h-8zM430 50h8v8h-8zM430 60h8v8h-8zM430 70h8v8h-8zM430 80h8v8h-8zM430 90h8v8h-8zM430 100h8v8h-8zM430 110h8v8h-8zM430 120h8v8h-8zM430 130h8v8h-8zM430 140h8v8h-8zM440 0h8v8h-8zM440 10h8v8h-8zM440 20h8v8h-8zM440 30h8v8h-8zM440 40h8v8h-8zM440 50h8v8h-8zM440 60h8v8h-8zM440 70h8v8h-8zM440 80h8v8h-8zM440 90h8v8h-8zM440 100h8v8h-8zM440 110h8v8h-8zM440 120h8v8h-8zM440 130h8v8h-8zM440 140h8v8h-8zM450 0h8v8h-8zM450 10h8v8h-8zM450 20h8v8h-8zM450 30h8v8h-8zM450 40h8v8h-8zM450 50h8v8h-8zM450 60h8v8h-8zM450 70h8v8h-8zM450 80h8v8h-8zM450 90h8v8h-8zM450 100h8v8h-8zM450 110h8v8h-8zM450 120h8v8h-8zM450 130h8v8h-8zM450 140h8v8h-8zM460 0h8v8h-8zM460 10h8v8h-8zM460 20h8v8h-8zM460 30h8v8h-8zM460 40h8v8h-8zM460 50h8v8h-8zM460 60h8v8h-8zM460 70h8v8h-8zM460 80h8v8h-8zM460 90h8v8h-8zM460 100h8v8h-8zM460 110h8v8h-8zM460 120h8v8h-8zM460 130h8v8h-8zM460 140h8v8h-8zM470 0h8v8h-8zM470 10h8v8h-8zM470 20h8v8h-8zM470 30h8v8h-8zM470 40h8v8h-8zM470 50h8v8h-8zM470 60h8v8h-8zM470 70h8v8h-8zM470 80h8v8h-8zM470 90h8v8h-8zM470 100h8v8h-8zM470 110h8v8h-8zM470 120h8v8h-8zM470 130h8v8h-8zM470 140h8v8h-8zM480 0h8v8h-8zM480 10h8v8h-8zM480 20h8v8h-8zM480 30h8v8h-8zM480 40h8v8h-8zM480 50h8v8h-8zM480 60h8v8h-8zM480 70h8v8h-8zM480 80h8v8h-8zM480 90h8v8h-8zM480 100h8v8h-8zM480 110h8v8h-8zM480 120h8v8h-8zM480 130h8v8h-8zM480 140h8v8h-8zM490 0h8v8h-8zM490 10h8v8h-8zM490 20h8v8h-8zM490 30h8v8h-8zM490 40h8v8h-8zM490 50h8v8h-8zM490 60h8v8h-8zM490 70h8v8h-8zM490 80h8v8h-8zM490 90h8v8h-8zM490 100h8v8h-8zM490 110h8v8h-8zM490 120h8v8h-8zM490 130h8v8h-8zM490 140h8v8h-8zM500 0h8v8h-8zM500 10h8v8h-8zM500 20h8v8h-8zM500 30h8v8h-8zM500 40h8v8h-8zM500 50h8v8h-8zM500 60h8v8h-8zM500 70h8v8h-8zM500 80h8v8h-8zM500 90h8v8h-8zM500 100h8v8h-8zM500 110h8v8h-8zM500 120h8v8h-8zM500 130h8v8h-8zM500 140h8v8h-8zM510 0h8v8h-8zM510 10h8v8h-8zM510 20h8v8h-8zM510 30h8v8h-8zM510 40h8v8h-8zM510 50h8v8h-8zM510 60h8v8h-8zM510 70h8v8h-8zM510 80h8v8h-8zM510 90h8v8h-8zM510 100h8v8h-8zM510 110h8v8h-8zM510 120h8v8h-8zM510 130h8v8h-8zM510 140h8v8h-8zM520 0h8v8h-8zM520 10h8v8h-8zM520 20h8v8h-8zM520 30h8v8h-8zM520 40h8v8h-8zM520 50h8v8h-8zM520 60h8v8h-8zM520 70h8v8h-8zM520 80h8v8h-8zM520 90h8v8h-8zM520 100h8v8h-8zM520 110h8v8h-8zM520 120h8v8h-8zM520 130h8v8h-8zM520 140h8v8h-8zM530 0h8v8h-8zM530 10h8v8h-8zM530 20h8v8h-8zM530 30h8v8h-8zM530 40h8v8h-8zM530 50h8v8h-8zM530 60h8v8h-8zM530 70h8v8h-8zM530 80h8v8h-8zM530 90h8v8h-8zM530 100h8v8h-8zM530 110h8v8h-8zM530 120h8v8h-8zM530 130h8v8h-8z"/><path d="M0 0h8v8h-8zM0 10h8v8h-8zM0 20h8v8h-8zM0 30h8v8h-8zM0 40h8v8h-8zM0 50h8v8h-8zM0 60h8v8h-8zM0 70h8v8h-8zM0 80h8v8h-8zM0 90h8v8h-8zM0 100h8v8h-8zM0 110h8v8h-8zM0 120h8v8h-8zM0 130h8v8h-8zM0 140h8v8h-8zM10 0h8v8h-8zM10 10h8v8h-8zM10 20h8v8h-8zM10 30h8v8h-8zM10 40h8v8h-8zM10 50h8v8h-8zM10 60h8v8h-8zM10 70h8v8h-8zM10 80h8v8h-8zM10 90h8v8h-8zM10 100h8v8h-8zM10 110h8v8h-8zM10 120h8v8h-8zM10 130h8v8h-8zM10 140h8v8h-8zM20 0h8v8h-8zM20 10h8v8h-8zM20 20h8v8h-8zM20 30h8v8h-8zM20 40h8v8h-8zM20 50h8v8h-8zM20 60h8v8h-8zM20 70h8v8h-8z"/></svg>
+    <figcaption><span><b>3,757</b> tokens from build-brief</span><span><b>80,925</b> tokens from Gradle</span></figcaption>
+  </figure>
+  <div class="gains-detail">
+    <div>
+      <div class="copyline"><code>build-brief gains</code><button type="button" hidden data-copy="build-brief gains">Copy command</button></div>
+      <p>See your own numbers, in total or for one project. The history is a file on your machine, and no gains data is transmitted. Entries older than 90 days are pruned when the next tracked run is recorded, so inactive history may remain until then. To clear it, run <code>build-brief gains --reset</code>.</p>
     </div>
-    <p style="font-family:var(--mono);font-size:.72rem;color:var(--text-dim);margin-top:.75rem;text-align:right">
-      Exit code preserved. 29 raw lines reduced to 16.
-    </p>
+    <table>
+      <caption>Tokens saved by command</caption>
+      <thead><tr><th scope="col">Command</th><th scope="col">Runs</th><th scope="col">Saved</th><th scope="col">Average</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>gradlew :androidApp<wbr>:assembleDebug</code></th><td>6</td><td>38.6K</td><td>98.2%</td></tr>
+        <tr><th scope="row"><code>gradlew :androidApp<wbr>:clean :androidApp<wbr>:assembleDebug</code></th><td>6</td><td>32.7K</td><td>92.5%</td></tr>
+        <tr><th scope="row"><code>gradlew build</code></th><td>9</td><td>2.6K</td><td>60.8%</td></tr>
+      </tbody>
+    </table>
   </div>
 </section>
 
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- WHAT IT KEEPS                                            -->
-<!-- ======================================================= -->
-<section id="features">
-  <div class="wrap">
-    <p class="section__kicker fade-in">What build-brief keeps</p>
-    <h2 class="section__title fade-in">Only the lines that matter.</h2>
-
-    <div class="features">
-      <div class="feature-card fade-in">
-        <div class="feature-card__icon">!</div>
-        <p class="feature-card__title">Failures & errors</p>
-        <p class="feature-card__body">Compilation errors, exception stack traces, and FAILED task markers surface immediately so you know exactly what broke.</p>
-      </div>
-      <div class="feature-card fade-in">
-        <div class="feature-card__icon">w</div>
-        <p class="feature-card__title">Warnings</p>
-        <p class="feature-card__body">Kotlin and Java compiler warnings, deprecation notices, and linter diagnostics stay visible without the surrounding noise.</p>
-      </div>
-      <div class="feature-card fade-in">
-        <div class="feature-card__icon">T</div>
-        <p class="feature-card__title">Test results</p>
-        <p class="feature-card__body">Test summaries and individual failure details are preserved. Passing tests stay quiet unless they fail.</p>
-      </div>
-      <div class="feature-card fade-in">
-        <div class="feature-card__icon">&gt;</div>
-        <p class="feature-card__title">Generated artifacts</p>
-        <p class="feature-card__body">JAR, AAR, APK, and bootJar output paths are shown so you know where your build products landed.</p>
-      </div>
-      <div class="feature-card fade-in">
-        <div class="feature-card__icon">#</div>
-        <p class="feature-card__title">Build status</p>
-        <p class="feature-card__body">The final BUILD SUCCESSFUL / FAILED line, task counts, and timing are always printed. The Gradle exit code is preserved.</p>
-      </div>
-      <div class="feature-card fade-in">
-        <div class="feature-card__icon">&amp;</div>
-        <p class="feature-card__title">Full raw log</p>
-        <p class="feature-card__body">Every line goes to a timestamped file in /tmp. Nothing is ever discarded; you can always inspect the complete output.</p>
-      </div>
-    </div>
+<section class="install" id="install">
+  <div class="install-words">
+    <h2>Install it, then build as usual.</h2>
+    <p>One small binary for macOS, Linux and Windows. On Windows, use a <a href="https://github.com/static-var/build-brief/releases/latest">release archive</a>. Building from source needs Go 1.26.1 or later.</p>
   </div>
-</section>
-
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- INSTALL                                                  -->
-<!-- ======================================================= -->
-<section id="install" class="install-section">
-  <div class="wrap">
-    <p class="section__kicker fade-in">Install</p>
-    <h2 class="section__title fade-in">Up and running in seconds.</h2>
-    <p class="section__lead fade-in">
-      Pick your preferred method. No runtime dependencies beyond the binary.
-    </p>
-
-    <div class="install-tabs fade-in" role="tablist">
-      <button class="install-tab" role="tab" data-target="curl" aria-selected="true">curl / wget</button>
-      <button class="install-tab" role="tab" data-target="brew" aria-selected="false">Homebrew</button>
-      <button class="install-tab" role="tab" data-target="source" aria-selected="false">From source</button>
+  <div class="ways">
+    <div class="tabs" role="tablist" hidden aria-label="Ways to install">
+      <button role="tab" id="tab-brew" aria-controls="way-brew" aria-selected="true">Homebrew</button>
+      <button role="tab" id="tab-curl" aria-controls="way-curl" aria-selected="false" tabindex="-1">curl</button>
+      <button role="tab" id="tab-wget" aria-controls="way-wget" aria-selected="false" tabindex="-1">wget</button>
+      <button role="tab" id="tab-go" aria-controls="way-go" aria-selected="false" tabindex="-1">Source</button>
     </div>
-
-    <div class="install-panel fade-in" data-panel="curl" data-active>
-      <div class="terminal">
-        <div class="terminal__bar">
-          <span class="terminal__dot terminal__dot--r"></span>
-          <span class="terminal__dot terminal__dot--y"></span>
-          <span class="terminal__dot terminal__dot--g"></span>
-          <span class="terminal__title">install via curl</span>
-        </div>
-        <div class="terminal__body"><span class="dim"># Install or update build-brief</span>
-<span class="brt">curl -fsSL https://bb.staticvar.dev/install.sh | bash</span>
-
-<span class="dim"># Or with wget</span>
-<span class="brt">wget -qO- https://bb.staticvar.dev/install.sh | bash</span></div>
-      </div>
+    <div class="way" id="way-brew" role="tabpanel" aria-labelledby="tab-brew">
+      <pre tabindex="0">brew tap static-var/tap
+brew install static-var/tap/build-brief</pre>
+      <button type="button" class="button" hidden data-copy-from="way-brew">Copy commands</button>
     </div>
-
-    <div class="install-panel" data-panel="brew">
-      <div class="terminal">
-        <div class="terminal__bar">
-          <span class="terminal__dot terminal__dot--r"></span>
-          <span class="terminal__dot terminal__dot--y"></span>
-          <span class="terminal__dot terminal__dot--g"></span>
-          <span class="terminal__title">install via Homebrew</span>
-        </div>
-        <div class="terminal__body"><span class="brt">brew tap static-var/tap</span>
-<span class="brt">brew install static-var/tap/build-brief</span></div>
-      </div>
+    <div class="way" id="way-curl" role="tabpanel" aria-labelledby="tab-curl">
+      <pre tabindex="0">curl -fsSL https://bb.staticvar.dev/install.sh | bash</pre>
+      <button type="button" class="button" hidden data-copy-from="way-curl">Copy command</button>
     </div>
-
-    <div class="install-panel" data-panel="source">
-      <div class="terminal">
-        <div class="terminal__bar">
-          <span class="terminal__dot terminal__dot--r"></span>
-          <span class="terminal__dot terminal__dot--y"></span>
-          <span class="terminal__dot terminal__dot--g"></span>
-          <span class="terminal__title">build from source</span>
-        </div>
-        <div class="terminal__body"><span class="brt">git clone https://github.com/static-var/build-brief.git</span>
-<span class="brt">cd build-brief</span>
-<span class="brt">go build -o build-brief ./cmd/build-brief</span>
-<span class="brt">mv build-brief /usr/local/bin/</span></div>
-      </div>
+    <div class="way" id="way-wget" role="tabpanel" aria-labelledby="tab-wget">
+      <pre tabindex="0">wget -qO- https://bb.staticvar.dev/install.sh | bash</pre>
+      <button type="button" class="button" hidden data-copy-from="way-wget">Copy command</button>
     </div>
-  </div>
-</section>
-
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- AI AGENT INTEGRATION                                     -->
-<!-- ======================================================= -->
-<section id="agents">
-  <div class="wrap">
-    <p class="section__kicker fade-in">Agent integration</p>
-    <h2 class="section__title fade-in">Teach your AI tools to use it.</h2>
-    <p class="section__lead fade-in">
-      Every line of Gradle output an AI agent reads costs context-window tokens.
-      A single <code>assembleDebug</code> can burn <strong>thousands of tokens</strong>
-      on task lifecycle noise that tells the agent nothing useful. build-brief can
-      install custom instructions so agents automatically route Gradle commands
-      through it — <strong>reclaiming that context budget for reasoning about your code</strong>.
-    </p>
-
-    <!-- Context-window savings callout -->
-    <div class="context-callout fade-in">
-      <p class="context-callout__headline">&#9889; 414 lines → 5 lines. That's thousands of tokens back in your agent's context window.</p>
-      <p class="context-callout__body">
-        AI coding agents (Copilot, Claude Code, Codex, Pi, Gemini) have finite context windows.
-        Every token spent reading <code>&gt; Task :core:mergeDebugShaders NO-SOURCE</code>
-        is a token <em>not</em> spent understanding your code. build-brief keeps Gradle signal,
-        discards lifecycle noise, and gives your agent more room to think.
-      </p>
-    </div>
-
-    <div class="agents-grid fade-in">
-      <div class="agent-card">
-        <p class="agent-card__name">GitHub Copilot CLI</p>
-        <p class="agent-card__desc">Copilot plugin + instruction integration</p>
-      </div>
-      <div class="agent-card">
-        <p class="agent-card__name">Claude Code</p>
-        <p class="agent-card__desc">Claude plugin + instruction integration</p>
-      </div>
-      <div class="agent-card">
-        <p class="agent-card__name">Codex App & CLI</p>
-        <p class="agent-card__desc">Shared ~/.codex plugin + instruction integration</p>
-      </div>
-      <div class="agent-card">
-        <p class="agent-card__name">Pi Coding Agent</p>
-        <p class="agent-card__desc">Pi extension + instruction integration</p>
-      </div>
-      <div class="agent-card">
-        <p class="agent-card__name">Gemini CLI</p>
-        <p class="agent-card__desc">GEMINI.md instruction file</p>
-      </div>
-      <div class="agent-card">
-        <p class="agent-card__name">OpenCode</p>
-        <p class="agent-card__desc">OpenCode plugin + instruction integration</p>
-      </div>
-    </div>
-
-    <div class="terminal fade-in" style="margin-top:2rem">
-      <div class="terminal__bar">
-        <span class="terminal__dot terminal__dot--r"></span>
-        <span class="terminal__dot terminal__dot--y"></span>
-        <span class="terminal__dot terminal__dot--g"></span>
-        <span class="terminal__title">terminal -- build-brief rewrite</span>
-      </div>
-      <div class="terminal__body"><span class="dim"># Rewrite transforms Gradle commands for agent hooks</span>
-
-<span class="dim">$</span> <span class="brt">build-brief rewrite 'gradle build'</span>
-<span class="grn">build-brief gradle build</span>
-
-<span class="dim">$</span> <span class="brt">build-brief rewrite './gradlew test'</span>
-<span class="grn">build-brief ./gradlew test</span>
-
-<span class="dim">$</span> <span class="brt">build-brief rewrite './gradlew --stacktrace assembleDebug'</span>
-<span class="grn">build-brief ./gradlew --stacktrace assembleDebug</span>
-
-<span class="dim">$</span> <span class="brt">build-brief rewrite 'gradle test && gradle check'</span>
-<span class="grn">build-brief gradle test && build-brief gradle check</span></div>
-    </div>
-
-    <div class="terminal fade-in" style="margin-top:1.25rem">
-      <div class="terminal__bar">
-        <span class="terminal__dot terminal__dot--r"></span>
-        <span class="terminal__dot terminal__dot--y"></span>
-        <span class="terminal__dot terminal__dot--g"></span>
-        <span class="terminal__title">terminal -- instruction install</span>
-      </div>
-      <div class="terminal__body"><span class="dim"># Install instructions locally (updates AGENTS.md)</span>
-<span class="dim">$</span> <span class="brt">build-brief --install</span>
-
-<span class="dim"># Install globally for detected AI tools</span>
-<span class="dim">$</span> <span class="brt">build-brief --global</span></div>
+    <div class="way" id="way-go" role="tabpanel" aria-labelledby="tab-go">
+      <pre tabindex="0">git clone https://github.com/static-var/build-brief.git
+cd build-brief
+go build -o build-brief ./cmd/build-brief
+mv build-brief /usr/local/bin/</pre>
+      <button type="button" class="button" hidden data-copy-from="way-go">Copy commands</button>
     </div>
   </div>
 </section>
 
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- GAINS / MEASUREMENT                                      -->
-<!-- ======================================================= -->
-<section id="gains">
-  <div class="wrap">
-    <p class="section__kicker fade-in">Measurement</p>
-    <h2 class="section__title fade-in">Know what you're saving.</h2>
-    <p class="section__lead fade-in">
-      <code>build-brief gains</code> tracks cumulative token savings across every build in a local JSONL history under your OS config directory; no gains data is transmitted. Entries older than 90 days are pruned when the next tracked run is recorded, so inactive history may remain until then or <code>build-brief gains --reset</code>. For AI agents, these savings translate directly to <strong>context-window budget
-      reclaimed</strong> — capacity the agent can spend reasoning about your code
-      instead of parsing Gradle task lifecycle output.
-    </p>
-
-    <div class="gains-visual fade-in">
-      <div class="gains-bar">
-        <p style="font-size:.78rem;color:var(--text-dim);margin-bottom:.5rem;font-family:var(--mono)">Token output comparison (real data from 38 tracked commands)</p>
-        <div class="gains-bar__row">
-          <span class="gains-bar__label">raw</span>
-          <div class="gains-bar__track">
-            <div class="gains-bar__fill gains-bar__fill--raw" data-width="100%" style="width:0"></div>
-          </div>
-          <span class="gains-bar__value">80.9K</span>
-        </div>
-        <div class="gains-bar__row">
-          <span class="gains-bar__label">emitted</span>
-          <div class="gains-bar__track">
-            <div class="gains-bar__fill gains-bar__fill--brief" data-width="4.6%" style="width:0"></div>
-          </div>
-          <span class="gains-bar__value">3.8K</span>
-        </div>
-        <p style="font-size:.72rem;color:var(--accent);margin-top:.75rem;font-family:var(--mono)">95.4% reduction &mdash; 77.2K tokens saved across 38 commands</p>
-      </div>
-
-      <div class="terminal">
-        <div class="terminal__bar">
-          <span class="terminal__dot terminal__dot--r"></span>
-          <span class="terminal__dot terminal__dot--y"></span>
-          <span class="terminal__dot terminal__dot--g"></span>
-          <span class="terminal__title">terminal -- build-brief gains</span>
-        </div>
-        <div class="terminal__body"><span class="dim">$</span> <span class="brt">build-brief gains</span>
-
-<span class="acc">build-brief Token Savings (Global Scope)</span>
-<span class="dim">============================================================</span>
-
-<span class="brt">Recorded period: </span>2026-03-01 to 2026-03-21 (21 days, 38 commands)
-
-<span class="brt">Total commands:  </span><span class="grn">38</span>
-<span class="brt">Raw tokens:      </span>80.9K
-<span class="brt">Emitted tokens:  </span>3.8K
-<span class="brt">Tokens saved:    </span><span class="grn">77.2K (95.4%)</span>
-<span class="brt">Efficiency:      </span><span class="grn">|||||||||||||||||||||||</span><span class="dim">|</span> 95.4%
-
-<span class="acc">By Command</span>
-<span class="dim">--------------------------------------------------------------</span>
-<span class="dim">  #  Command                        Count     Saved    Avg%</span>
-<span class="dim">--------------------------------------------------------------</span>
-  1  gradlew :androidApp:assembl…      6     <span class="grn">38.6K</span>   98.2%
-  2  gradlew :androidApp:clean :…      6     <span class="grn">32.7K</span>   92.5%
-  3  gradlew build                      9      <span class="grn">2.6K</span>   60.8%
-  4  gradlew assembleDebug              2      <span class="grn">1.4K</span>   99.1%
-  5  gradle clean jvmTest               6       <span class="grn">848</span>   47.5%
-
-<span class="dim">Local-only: Gains history stays on this machine. This report sends no gains data.</span></div>
-      </div>
+<section class="more" id="ci">
+  <h2>For CI jobs and unusual projects</h2>
+  <div class="row">
+    <div>
+      <h3>Turn on CI mode yourself</h3>
+      <p>Add <code>--ci</code>. build-brief never guesses it from the environment. You get the same summary and exit code, and the run is left out of your gains history. In GitHub Actions, a failed build also adds one error annotation, and an incomplete failure summary adds one warning. <code>--ci</code> cannot be combined with <code>--mode raw</code>. The log file stays on the runner, so upload it as an artifact if you need it later.</p>
     </div>
+    <pre tabindex="0">build-brief --ci test</pre>
+  </div>
+  <div class="row">
+    <div>
+      <h3>Keep the links your project prints</h3>
+      <p>Name a pattern in <code>.build-brief.json</code>, and the matching text appears in the brief under “Custom matches”. This example keeps Firebase console links, such as Test Lab results.</p>
+    </div>
+    <pre tabindex="0">{
+  "matches": [
+    {
+      "name": "Firebase Test Lab",
+      "pattern": "https://console\\.firebase\\.google\\.com/[^\\s]+"
+    }
+  ]
+}</pre>
+  </div>
+  <div class="row">
+    <div>
+      <h3>Check the setup first</h3>
+      <p><code>doctor</code> looks at the project folder, the config file, the Gradle wrapper and your install. It does not run Gradle or change any files. The output here is shortened.</p>
+    </div>
+    <pre tabindex="0">$ build-brief doctor
+Project
+  PASS Gradle markers: settings.gradle, build.gradle
+Config
+  PASS default config: absent; built-in defaults will be used
+Gradle
+  PASS resolution: /opt/homebrew/bin/gradle
+  WARN wrapper health: wrapper script is absent
+Result: healthy with warnings</pre>
   </div>
 </section>
 
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- ECOSYSTEM                                                -->
-<!-- ======================================================= -->
-<section id="ecosystem">
-  <div class="wrap">
-    <p class="section__kicker fade-in">Ecosystem</p>
-    <h2 class="section__title fade-in">Works wherever Gradle runs.</h2>
-    <p class="section__lead fade-in">
-      build-brief is build-script agnostic. If it runs through <code>gradle</code>
-      or <code>./gradlew</code>, it works.
-    </p>
-    <div class="eco-pills fade-in">
-      <span class="eco-pill">Spring Boot</span>
-      <span class="eco-pill">Ktor</span>
-      <span class="eco-pill">Android</span>
-      <span class="eco-pill">Kotlin Multiplatform</span>
-      <span class="eco-pill">Plain JVM</span>
-      <span class="eco-pill">Multi-project builds</span>
-      <span class="eco-pill">Gradle Kotlin DSL</span>
-      <span class="eco-pill">Gradle Groovy DSL</span>
-    </div>
-  </div>
-</section>
-
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- LIMITATIONS                                              -->
-<!-- ======================================================= -->
-<section id="limitations">
-  <div class="wrap">
-    <p class="section__kicker fade-in">Limitations</p>
-    <h2 class="section__title fade-in">What it doesn't do.</h2>
-
-    <div class="limits fade-in">
-      <div class="limit">
-        <span class="limit__icon">~</span>
-        <p>build-brief is Gradle-only. It does not wrap Maven, Bazel, sbt, or other build tools.</p>
-      </div>
-      <div class="limit">
-        <span class="limit__icon">~</span>
-        <p>build-brief strips explicit <code>--daemon</code> and <code>--no-daemon</code> overrides, then leaves Gradle's default daemon behavior unchanged. <code>--daemon-mode</code> is unsupported.</p>
-      </div>
-      <div class="limit">
-        <span class="limit__icon">~</span>
-        <p>Inspired by RTK, but built separately because RTK is not compatible enough with Gradle workflows.</p>
-      </div>
-      <div class="limit">
-        <span class="limit__icon">~</span>
-        <p>Output modes are <code>human</code> (default, filtered) and <code>raw</code> (pass-through). There is no intermediate verbosity level.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<hr class="divider">
-
-<!-- ======================================================= -->
-<!-- FAQ                                                      -->
-<!-- ======================================================= -->
-<section id="faq">
-  <div class="wrap">
-    <p class="section__kicker fade-in">FAQ</p>
-    <h2 class="section__title fade-in">Common questions.</h2>
-
-    <div class="faq fade-in">
-      <details class="faq__item">
-        <summary class="faq__q">Does build-brief change the Gradle exit code?</summary>
-        <p class="faq__a">No. The Gradle exit code is preserved exactly. If Gradle exits with 1, build-brief exits with 1. CI pipelines, scripts, and <code>&amp;&amp;</code> chains work as expected.</p>
-      </details>
-
-      <details class="faq__item">
-        <summary class="faq__q">Where does the full log go?</summary>
-        <p class="faq__a">To a log file whose path is printed on failure, such as <code>/tmp/build-brief/build-brief-6c5b629d.latest.log</code>. You can override the directory with <code>--log-dir</code> or the <code>BUILD_BRIEF_LOG_DIR</code> environment variable. Nothing is ever discarded.</p>
-      </details>
-
-      <details class="faq__item">
-        <summary class="faq__q">Can I surface my own log links?</summary>
-        <p class="faq__a">Yes. Add a project-level <code>.build-brief.json</code> with named regex entries under <code>matches</code>, or pass a file with <code>--config PATH</code> / <code>BUILD_BRIEF_CONFIG</code>. Relative paths from either source resolve from the effective project directory: <code>--project-dir</code>, then <code>BUILD_BRIEF_PROJECT_DIR</code>, then the current working directory. <code>--project-dir</code> takes precedence over <code>BUILD_BRIEF_PROJECT_DIR</code>; absolute paths remain unchanged. Matching text is shown under <code>Custom matches</code> in the brief. Up to 64 rules are retained, with up to 8 unique matches per rule; <code>build-brief doctor --config PATH</code> warns when extra rules are ignored.</p>
-      </details>
-
-      <details class="faq__item">
-        <summary class="faq__q">Can I use it with ./gradlew and plain gradle?</summary>
-        <p class="faq__a">Yes. <code>build-brief build</code> auto-detects the wrapper. You can also pass an explicit path: <code>build-brief --gradle ./gradlew build</code> or <code>build-brief --gradle gradle build</code>.</p>
-      </details>
-
-      <details class="faq__item">
-        <summary class="faq__q">What about the Gradle daemon?</summary>
-        <p class="faq__a">build-brief strips explicit <code>--daemon</code> and <code>--no-daemon</code> overrides, so Gradle's default daemon behavior applies. <code>--daemon-mode</code> is unsupported.</p>
-      </details>
-
-      <details class="faq__item">
-        <summary class="faq__q">What does "token savings" mean?</summary>
-        <p class="faq__a">AI coding agents have finite context windows — typically 100K–200K tokens. Every line of Gradle output they read consumes tokens from that budget. A single <code>assembleDebug</code> on a real 16-module project produces 414 lines of raw output; build-brief reduces that to 5. Across a working session, this reclaims tens of thousands of tokens the agent can use for reasoning about your code. <code>build-brief gains</code> tracks this cumulatively so you can see the concrete difference.</p>
-      </details>
-
-      <details class="faq__item">
-        <summary class="faq__q">How is this different from RTK?</summary>
-        <p class="faq__a">build-brief is inspired by RTK but built separately because RTK is not compatible enough with Gradle workflows. build-brief is purpose-built for Gradle's output patterns, task lifecycle, and error reporting.</p>
-      </details>
-    </div>
-  </div>
-</section>
-
-<!-- ======================================================= -->
-<!-- FOOTER                                                   -->
-<!-- ======================================================= -->
-<footer class="footer">
-  <div class="wrap">
-    <p class="footer__logo">build<span>-</span>brief</p>
-    <p class="footer__copy">A small Go CLI. Gradle signal, not noise.</p>
-    <p class="footer__credit">Made with love by <a href="https://github.com/static-var" target="_blank" rel="noopener">static-var</a></p>
-    <ul class="footer__links">
-      <li><a href="https://github.com/static-var/build-brief" target="_blank" rel="noopener">GitHub</a></li>
-      <li><a href="https://github.com/static-var/build-brief/blob/main/LICENSE" target="_blank" rel="noopener">License</a></li>
-      <li><a href="https://github.com/static-var/build-brief/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+<section id="limitations" class="limits">
+  <h2>Where it stops</h2>
+  <div class="limits-text">
+    <p class="works">It works with anything you build through Gradle: Android, Kotlin Multiplatform, Spring Boot, Ktor, plain JVM and multi-project builds, in Kotlin or Groovy build scripts.</p>
+    <ul>
+      <li>It only wraps Gradle. Maven, Bazel and sbt are not supported.</li>
+      <li>It removes <code>--daemon</code> and <code>--no-daemon</code> from your command, so Gradle’s default daemon behavior applies. <code>--daemon-mode</code> is unsupported.</li>
+      <li>It asks Gradle for plain output, so options such as <code>--quiet</code>, <code>--warn</code> and <code>--warning-mode</code> are removed.</li>
+      <li>There are two output modes: the short summary and <code>--mode raw</code>, which prints everything once the build has finished.</li>
+      <li>Unusual artifact folders or plugin output may still need the full log.</li>
+      <li>It runs on macOS, Linux and Windows, but not every mix of shell, CI system and Gradle plugin has been tested.</li>
     </ul>
   </div>
-</footer>
+</section>
 
-<script src="site.js"></script>
+<section class="faq" id="faq">
+  <h2>Questions</h2>
+  <div class="answers">
+    <details>
+      <summary>Does it change the Gradle exit code?</summary>
+      <p>No. If Gradle exits with 1, build-brief exits with 1. CI pipelines, scripts and <code>&amp;&amp;</code> chains work as before. If build-brief itself cannot save or print the result, it also exits with 1.</p>
+    </details>
+    <details>
+      <summary>Where does the full log go?</summary>
+      <p>To a log file in a temporary <code>build-brief</code> folder. When a build fails, the brief ends with its path. During long builds, the path also appears every 30 seconds. You can choose another folder with <code>--log-dir</code> or <code>BUILD_BRIEF_LOG_DIR</code>.</p>
+    </details>
+    <details>
+      <summary>Can I choose between gradle and ./gradlew?</summary>
+      <p>Yes. <code>build-brief build</code> uses the wrapper in your project folder if there is one. To decide yourself, write <code>build-brief gradle build</code> or <code>build-brief ./gradlew build</code>, or pass a path with <code>--gradle</code>.</p>
+    </details>
+    <details>
+      <summary>What about the Gradle daemon?</summary>
+      <p>build-brief removes <code>--daemon</code> and <code>--no-daemon</code> from your command, so Gradle’s default daemon behavior applies. <code>--daemon-mode</code> is unsupported.</p>
+    </details>
+    <details>
+      <summary>Which config file does it read?</summary>
+      <p><code>.build-brief.json</code> in the project folder, or the file you name with <code>--config</code> or <code>BUILD_BRIEF_CONFIG</code>. Relative paths start from <code>--project-dir</code>, then <code>BUILD_BRIEF_PROJECT_DIR</code>, then the current folder. It uses the first 64 rules and keeps up to 8 unique matches for each. <code>build-brief doctor</code> warns you if you have more rules than that.</p>
+    </details>
+    <details>
+      <summary>What does “tokens saved” mean?</summary>
+      <p>AI agents read text in tokens and can only hold so many at once. build-brief estimates tokens as characters divided by four, for the Gradle output and for its own summary, and records the difference. It is a rough guide, not a bill.</p>
+    </details>
+    <details>
+      <summary>How is this different from RTK?</summary>
+      <p><a href="https://github.com/rtk-ai/rtk">RTK</a> inspired this project. It did not fit Gradle workflows well enough to reuse, so build-brief was written separately and only for Gradle.</p>
+    </details>
+  </div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="foot-top">
+    <div class="foot-name">
+      <a class="name" href="#top">build-brief</a>
+      <p>Made by <a href="https://github.com/static-var">static-var</a>. Free and open source under the MIT license.</p>
+    </div>
+    <nav aria-label="Footer">
+      <ul>
+        <li><a href="#builds">Examples</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#agents">Agents</a></li>
+        <li><a href="#install">Install</a></li>
+      </ul>
+      <ul>
+        <li><a href="https://github.com/static-var/build-brief">GitHub</a></li>
+        <li><a href="https://github.com/static-var/build-brief/releases/latest">Releases</a></li>
+        <li><a href="https://github.com/static-var/build-brief/blob/main/CHANGELOG.md">Changelog</a></li>
+        <li><a href="https://github.com/static-var/build-brief/blob/main/LICENSE">License</a></li>
+        <li><a href="llms.txt">llms.txt for agents</a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="herd" data-herd="3">
+    <img src="img/herd.webp" width="1440" height="519" alt="Three elephants walking home across a plain made of log text" loading="lazy">
+    <canvas aria-hidden="true"></canvas>
+    <button type="button" class="pause" hidden>Pause animation</button>
+  </div>
+  <p class="credits">Walking elephants: drawn from Eadweard Muybridge’s <a href="https://commons.wikimedia.org/wiki/File:Elephant_walking_(rbm-QP301M8-1887-732).jpg">Animal Locomotion, plate 732</a>, 1887. <a href="https://wordpress.org/photos/photo/14969c52a7/">Bull</a> and <a href="https://www.rawpixel.com/image/6038338/photo-image-public-domain-nature-baby">calf</a> photos: CC0.</p>
+</footer>
 </body>
 </html>

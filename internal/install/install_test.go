@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1047,6 +1048,25 @@ func TestGlobalInstructionsAddChainAwareHookAndPluginGuidance(t *testing.T) {
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("expected global instructions to contain %q, got %q", expected, text)
+		}
+	}
+}
+
+func TestPublicDocsListEverySupportedTool(t *testing.T) {
+	tools, err := knownTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"README.md", "site/index.html", "site/llms.txt"} {
+		content, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ReplaceAll(html.UnescapeString(string(content)), "`", "")
+		for _, tool := range tools {
+			if !strings.Contains(text, tool.Name) {
+				t.Errorf("%s does not mention %s", path, tool.Name)
+			}
 		}
 	}
 }
