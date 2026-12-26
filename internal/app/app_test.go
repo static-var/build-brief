@@ -170,6 +170,27 @@ func TestRunCIDoesNotAnnotateOutsideGitHubOrPersistTracking(t *testing.T) {
 	}
 }
 
+func TestSandboxOnlySkipsDeniedGainsWrites(t *testing.T) {
+	original := recordRun
+	t.Cleanup(func() { recordRun = original })
+	for _, tc := range []struct {
+		sandboxed bool
+		err       error
+		warn      bool
+	}{
+		{true, &os.PathError{Op: "lstat", Path: "history", Err: os.ErrPermission}, false},
+		{false, os.ErrPermission, true},
+		{true, io.ErrShortWrite, true},
+	} {
+		recordRun = func(tracking.Record) error { return tc.err }
+		var stderr bytes.Buffer
+		trackRun(tracking.Record{}, &stderr, tc.sandboxed)
+		if strings.Contains(stderr.String(), "track gains") != tc.warn {
+			t.Fatalf("sandbox=%t, error=%v, warning=%q", tc.sandboxed, tc.err, stderr.String())
+		}
+	}
+}
+
 type failAfterFirstWrite struct {
 	writes int
 	buffer bytes.Buffer

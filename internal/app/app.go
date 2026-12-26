@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -188,7 +189,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				RawTokens:     rawTokens,
 				EmittedTokens: rawTokens,
 				RawLogPath:    runResult.RawLogPath,
-			}, stderr)
+			}, stderr, runResult.Sandboxed)
 		}
 	default:
 		summary, err := reducer.ReduceWithOptions(command, runResult, reducer.Options{
@@ -237,7 +238,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				FailedTasks:   len(summary.FailedTasks),
 				PassedTests:   summary.PassedTestCount,
 				FailedTests:   summary.FailedTestCount,
-			}, stderr)
+			}, stderr, runResult.Sandboxed)
 		}
 	}
 
@@ -817,10 +818,13 @@ func formatElapsed(duration time.Duration) string {
 	return fmt.Sprintf("%dh%02dm", hours, minutes)
 }
 
-func trackRun(record tracking.Record, stderr io.Writer) {
+func trackRun(record tracking.Record, stderr io.Writer, sandboxed bool) {
 	record.SavedTokens = tracking.SavedTokens(record.RawTokens, record.EmittedTokens)
 	record.SavingsPct = tracking.SavingsPct(record.RawTokens, record.EmittedTokens)
 	if err := recordRun(record); err != nil {
+		if sandboxed && errors.Is(err, os.ErrPermission) {
+			return
+		}
 		fmt.Fprintf(stderr, "build-brief: track gains: %v\n", err)
 	}
 }
