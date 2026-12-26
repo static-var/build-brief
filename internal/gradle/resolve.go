@@ -23,22 +23,88 @@ const (
 )
 
 type Command struct {
-	Executable string   `json:"executable"`
-	Args       []string `json:"args"`
-	ProjectDir string   `json:"project_dir"`
-	Source     Source   `json:"source"`
+	Executable     string   `json:"executable"`
+	Args           []string `json:"args"`
+	ProjectDir     string   `json:"project_dir"`
+	ProjectAliases []string `json:"-"`
+	Source         Source   `json:"source"`
 }
 
 type StableArgsOptions struct {
 	GradleUserHome string
 }
 
+type Project struct {
+	Dir     string
+	Aliases []string
+}
+
+func ResolveProjectDir(path string) (string, error) {
+	project, err := ResolveProject(path)
+	return project.Dir, err
+}
+
+// ResolveProject preserves the order of symlinks and parent steps on Unix.
+// filepath.Abs alone would clean "link/.." before following the link.
+func ResolveProject(path string) (Project, error) {
+	if filepath.Separator != '/' {
+		dir, err := filepath.Abs(path)
+		return Project{Dir: dir}, err
+	}
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return Project{}, err
+		}
+		if path == "" {
+			path = wd
+		} else {
+			path = wd + "/" + path
+		}
+	}
+	clean := filepath.Clean(path)
+	project := Project{Dir: clean}
+	if path == clean {
+		return project, nil
+	}
+	// An absolute JUnit link can use the original path even when the
+	// cleaned path also identifies the checkout.
+	project.Aliases = []string{path}
+	if !strings.Contains(path, "/../") && !strings.HasSuffix(path, "/..") {
+		return project, nil
+	}
+	actual, err := os.Stat(path)
+	if err != nil {
+		return Project{}, err
+	}
+	named, err := os.Lstat(clean)
+	if err == nil && named.IsDir() && os.SameFile(actual, named) {
+		return project, nil
+	}
+	if err == nil && named.Mode()&os.ModeSymlink != 0 {
+		if target, err := os.Stat(clean); err == nil && os.SameFile(actual, target) {
+			project.Aliases = append(project.Aliases, clean)
+		}
+	}
+	project.Dir, err = filepath.EvalSymlinks(path)
+	return project, err
+}
+
 func Resolve(projectDir, explicitPath, invocation string) (Command, error) {
-	absProjectDir, err := filepath.Abs(projectDir)
+	project, err := ResolveProject(projectDir)
 	if err != nil {
 		return Command{}, fmt.Errorf("resolve project directory: %w", err)
 	}
+	return project.Resolve(explicitPath, invocation)
+}
 
+func (p Project) Resolve(explicitPath, invocation string) (Command, error) {
+	cmd, err := resolveCommand(p.Dir, explicitPath, invocation)
+	cmd.ProjectAliases = p.Aliases
+	return cmd, err
+}
+
+func resolveCommand(absProjectDir, explicitPath, invocation string) (Command, error) {
 	if explicitPath != "" {
 		return resolveExplicitExecutable(absProjectDir, explicitPath)
 	}

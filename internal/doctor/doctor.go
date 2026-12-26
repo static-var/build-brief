@@ -52,7 +52,7 @@ func Check(opts Options) Report {
 	}
 
 	projectOK := false
-	if abs, err := filepath.Abs(projectDir); err == nil {
+	if abs, err := gradle.ResolveProjectDir(projectDir); err == nil {
 		projectDir = abs
 	}
 	if info, err := os.Stat(projectDir); err != nil {
