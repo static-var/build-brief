@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.1 - 2026-12-26
+
+- Keep the reading position in very short windows (7000b9c)
+- Keep the exact place when a still page is resized (09a9183)
+- Wrap long log lines in print (b2facb1)
+- Keep the reader's place when the opening changes size (016c4d4)
+- Fall back to still pictures and let visitors pause them (12fdfd3)
+- Keep the hook exclusions in agent instructions (fb96c3c)
+- Follow the llms.txt section format (23c9182)
+- Fix the site icons and center the social card (4b1c63a)
+- Check that public docs list every supported tool (c0877df)
+- Describe what the blocking hooks show in agent instructions (1231343)
+- Add Antigravity to the agent docs and correct hook details (bf8aa10)
+- Add llms.txt for AI agents (4523e66)
+- Replace the website with the elephant design (b4ec6f4)
+- Draw site pictures with Gradle log text (727767d)
+- Add fonts and pictures for the new site (2023cd4)
+
 ## v0.3.0 - 2026-12-26
 
 - Set up the Windows OpenCode smoke test in CI (7a46719)
