@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -110,24 +111,33 @@ func EstimateTokens(text string) int {
 }
 
 func EstimateReaderTokens(r io.Reader) (int, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
-	runeCount := 0
+	const highBits = 0x8080808080808080 // An ASCII byte has its high bit clear.
+	reader := bufio.NewReaderSize(r, 32*1024)
+	count := 0
 	for {
-		_, _, err := reader.ReadRune()
-		if err == nil {
-			runeCount++
-			continue
+		// Keep a partial UTF-8 sequence for the next read.
+		tail, err := reader.Peek(utf8.UTFMax)
+		if err != nil {
+			count += utf8.RuneCount(tail)
+			reader.Discard(len(tail))
+			if err == io.EOF {
+				return (count + 3) / 4, nil
+			}
+			return 0, err
 		}
-		if err == io.EOF {
-			break
+		data, _ := reader.Peek(reader.Buffered())
+		for len(data) >= utf8.UTFMax {
+			if len(data) >= 8 && binary.LittleEndian.Uint64(data)&highBits == 0 {
+				count += 8
+				data = data[8:]
+				continue
+			}
+			_, size := utf8.DecodeRune(data)
+			count++
+			data = data[size:]
 		}
-		return 0, err
+		reader.Discard(reader.Buffered() - len(data))
 	}
-
-	if runeCount == 0 {
-		return 0, nil
-	}
-	return (runeCount + 3) / 4, nil
 }
 
 func EstimateFileTokens(path string) (int, error) {
