@@ -2,20 +2,22 @@ package artifacts
 
 import (
 	"container/heap"
+	"hash/maphash"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	maxArtifactsReported       = 20
 	maxScanErrors              = 8
-	maxScanCoverageRoots       = 64
-	maxScanHints               = maxScanCoverageRoots
+	maxScanHints               = 64
 	maxScanHintBytes           = 64 * 1024
 	maxHintsPerLine            = 64
 	maxHintBytesPerLine        = 64 * 1024
@@ -24,6 +26,9 @@ const (
 	maxSnapshotArtifactEntries = 4096
 	maxSnapshotClassEntries    = 16384
 	maxSnapshotCodegenEntries  = 16384
+	maxBundleEvidenceMembers   = 64
+	maxBundlePartialMembers    = 64
+	maxBundleEvidenceDirs      = 64
 	artifactTimeSkew           = time.Second
 )
 
@@ -93,19 +98,31 @@ func MergeScanMetadata(left, right ScanMetadata) ScanMetadata {
 	return merged
 }
 
+type claimedHint struct {
+	path string
+	info fs.FileInfo
+}
+
 type artifactCollector struct {
-	artifacts     []Artifact
-	projectDir    string
-	scope         []string
-	coverageRoots []string
-	metadata      ScanMetadata
+	linkedBuild  *linkedBuildRoot
+	hintRoot     *os.Root
+	hintAlias    string
+	hintEntry    fs.FileInfo
+	hintParents  buildParents
+	rootChanged  bool
+	artifacts    []Artifact
+	projectDir   string
+	scope        []string
+	coveredHints map[string]bool
+	claimedHints []claimedHint
+	failedHints  map[string]fs.FileInfo
+	metadata     ScanMetadata
 }
 
 func newArtifactCollector(projectDir string) *artifactCollector {
 	return &artifactCollector{
-		artifacts:     make([]Artifact, 0, maxArtifactsReported),
-		projectDir:    projectDir,
-		coverageRoots: make([]string, 0, maxScanCoverageRoots),
+		artifacts:  make([]Artifact, 0, maxArtifactsReported),
+		projectDir: projectDir,
 	}
 }
 
@@ -174,6 +191,9 @@ func (c *artifactCollector) addError(path string, err error) {
 	}
 	scanError := sanitizeScanErrorText(c.projectDir, err.Error())
 	message := relativeScanPath(c.projectDir, path) + ": " + scanError
+	if strings.IndexFunc(message, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
+		message = strconv.Quote(message)
+	}
 	if c.metadata.ErrorBytes+int64(len(message)) > maxScanErrorBytes {
 		c.metadata.ErrorsTruncated = true
 		c.metadata.Truncated = true
@@ -183,52 +203,68 @@ func (c *artifactCollector) addError(path string, err error) {
 	c.metadata.ErrorBytes += int64(len(message))
 }
 
-// addCoverage records only roots that can contain one of the supplied hints.
-// The root is recorded after a complete walk, so hint suppression never relies
-// on a path merely looking like a conventional Gradle output path.
-func (c *artifactCollector) addCoverage(rootDir string, hints []string) {
+// Hints are resolved into a private, bounded slice before the scan.
+func (c *artifactCollector) setCoverage(dir string, hints []string, covered bool) {
 	if len(hints) == 0 {
 		return
 	}
-	if len(c.coverageRoots) >= maxScanCoverageRoots {
-		c.metadata.Truncated = true
+	root, err := filepath.Abs(dir)
+	if err != nil {
 		return
 	}
-	root, ok := absoluteCleanPath(rootDir)
-	if !ok {
-		return
-	}
-	for _, hint := range hints {
-		path, ok := resolveArtifactHintPath(c.projectDir, hint)
-		if ok && pathWithin(root, path) {
-			c.coverageRoots = append(c.coverageRoots, root)
-			return
+	for i, path := range hints {
+		if !pathWithin(root, path) {
+			continue
 		}
+		if covered && len(c.scope) > 0 && filepath.Separator == '\\' {
+			rel, _ := filepath.Rel(root, path)
+			walked := relativeArtifactPath(c.projectDir, filepath.Join(root, rel))
+			if !c.matchesScope(Artifact{Path: walked}) {
+				continue
+			}
+		}
+		origPath := path
+		if !covered {
+			// A direct lookup must stop at the same outer bundle as the walk.
+			relative, _ := filepath.Rel(filepath.Dir(root), path)
+			// Keep the hint's spelling when Windows matches a different case.
+			parent := strings.TrimSuffix(path, relative)
+			for part := range strings.SplitSeq(relative, string(filepath.Separator)) {
+				parent = filepath.Join(parent, part)
+				if _, ok := artifactKind(part, true); ok {
+					path = parent
+					break
+				}
+			}
+			hints[i] = path
+		}
+		if c.coveredHints == nil {
+			c.coveredHints = make(map[string]bool)
+		}
+		if origPath != path {
+			delete(c.coveredHints, origPath)
+		}
+		c.coveredHints[path] = covered
 	}
 }
 
-func (c *artifactCollector) covered(path string) bool {
-	absolute, ok := absoluteCleanPath(path)
-	if !ok {
+func (c *artifactCollector) isHintCoveredExact(path string) bool {
+	return c.coveredHints[path]
+}
+
+func (c *artifactCollector) claimResolvedHint(path string, info fs.FileInfo) bool {
+	if !c.canClaimResolvedHint(path, info) {
 		return false
 	}
-	for _, root := range c.coverageRoots {
-		if pathWithin(root, absolute) {
-			return true
-		}
-	}
-	return false
-}
-
-func absoluteCleanPath(path string) (string, bool) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Clean(absolute), true
+	c.claimedHints = append(c.claimedHints, claimedHint{path: path, info: info})
+	return true
 }
 
 func pathWithin(root, path string) bool {
+	// Both paths are clean. Windows compares path components without regard to case.
+	if filepath.Separator == '/' && !strings.HasPrefix(path, root) {
+		return false
+	}
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
 		return false
@@ -286,6 +322,7 @@ func scanPathVariants(projectDir string) []string {
 }
 
 type SnapshotEntryMetadata struct {
+	partial    bool
 	Discovered int
 	Retained   int
 	Truncated  bool
@@ -298,7 +335,7 @@ type SnapshotMetadata struct {
 }
 
 func (m SnapshotMetadata) Truncated() bool {
-	return m.ArtifactEntries.Truncated || m.ClassEntries.Truncated || m.CodegenEntries.Truncated
+	return m.ArtifactEntries.Truncated || m.ArtifactEntries.partial || m.ClassEntries.Truncated || m.CodegenEntries.Truncated
 }
 
 type Snapshot struct {
@@ -309,10 +346,53 @@ type Snapshot struct {
 	Metadata        SnapshotMetadata         `json:"-"`
 }
 
+type bundleMemberSnapshot struct {
+	relPath         string
+	modTimeUnixNano int64
+	sizeBytes       int64
+}
+
+type bundleSnapshotEvidence struct {
+	rootModTimeUnixNano int64
+	members             []bundleMemberSnapshot
+	overflowSum         uint64
+	overflowComparable  bool
+	visibility          bundleVisibility
+}
+
+var bundleSeed = maphash.MakeSeed()
+
+type bundleVisibility struct {
+	unreadable []string
+	incomplete bool
+}
+
+func (b *bundleVisibility) omit(path string) {
+	if b.incomplete || b.excluded(path) {
+		return
+	}
+	if path == "" || len(b.unreadable) >= maxBundleEvidenceDirs {
+		b.incomplete = true
+		return
+	}
+	b.unreadable = append(b.unreadable, strings.Clone(path))
+}
+
+func (b *bundleVisibility) excluded(path string) bool {
+	for _, dir := range b.unreadable {
+		if rest, ok := strings.CutPrefix(path, dir); ok && (rest == "" || rest[0] == filepath.Separator) {
+			return true
+		}
+	}
+	return false
+}
+
 type SnapshotEntry struct {
+	partial         bool
 	ModTimeUnixNano int64  `json:"-"`
 	SizeBytes       int64  `json:"-"`
 	Kind            string `json:"-"`
+	bundle          *bundleSnapshotEvidence
 }
 
 type snapshotCandidate struct {
@@ -404,10 +484,18 @@ type artifactRoot struct {
 }
 
 var (
-	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?(?:\.apk|\.aab|\.aar|\.jar|\.war|\.ear|\.zip|\.tgz|\.tar\.gz|\.tar|\.framework|\.xcframework|\.klib|\.kexe)(?:[\\/][^\s"'<>:,;]+)*`)
-	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)(?:[\\/][^"']*)?)["']`)
-	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
-	artifactExtensionPattern    = regexp.MustCompile(`(?i)\.(?:apk|aab|aar|jar|war|ear|zip|tgz|tar\.gz|tar|framework|xcframework|klib|kexe)\b`)
+	// hintExtensions feeds the patterns and their ASCII finders. Order matters:
+	// .tar.gz comes before .tar.
+	hintExtensions = []string{
+		".apk", ".aab", ".aar", ".jar", ".war", ".ear", ".zip", ".tgz", ".tar.gz", ".tar",
+		".framework", ".xcframework", ".klib", ".kexe",
+	}
+	hintExtensionGroup = `(?:` + strings.ReplaceAll(strings.Join(hintExtensions, `|`), `.`, `\.`) + `)`
+
+	rootedArtifactHintPattern   = regexp.MustCompile(`(?i)(?:file://)?(?:(?:[A-Za-z]:[\\/])|/|\./|\.\./)[^"'<>]*?` + hintExtensionGroup + `(?:[\\/][^\s"'<>:,;]+)*`)
+	quotedArtifactHintPattern   = regexp.MustCompile(`(?i)["']([^"']+` + hintExtensionGroup + `(?:[\\/][^"']*)?)["']`)
+	relativeArtifactHintPattern = regexp.MustCompile(`(?i)(?:\.[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_ ./\\-]*?` + hintExtensionGroup + `(?:[\\/][A-Za-z0-9_ ./\\-]*)?`)
+	artifactExtensionPattern    = regexp.MustCompile(`(?i)` + hintExtensionGroup + `\b`)
 )
 
 var artifactRoots = []artifactRoot{
@@ -420,6 +508,23 @@ var artifactRoots = []artifactRoot{
 	{parts: []string{"XCFrameworks"}},
 }
 
+// MayContainHint checks a lowercased log line before scanning the original text.
+func MayContainHint(lower string) bool {
+	for {
+		dot := strings.IndexByte(lower, '.')
+		if dot < 0 {
+			return false
+		}
+		lower = lower[dot:]
+		for _, extension := range hintExtensions {
+			if strings.HasPrefix(lower, extension) {
+				return true
+			}
+		}
+		lower = lower[1:]
+	}
+}
+
 func Capture(projectDir string) Snapshot {
 	snapshot := Snapshot{
 		Captured:        true,
@@ -429,30 +534,16 @@ func Capture(projectDir string) Snapshot {
 	}
 	var artifactEntries, classEntries, codegenEntries *snapshotEntryRetainer
 
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			if artifactEntries == nil {
-				artifactEntries = newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
-				classEntries = newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
-				codegenEntries = newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
-			}
-			captureBuildDir(buildDir, projectDir, artifactEntries, classEntries, codegenEntries)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
+		if artifactEntries == nil {
+			artifactEntries = newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
+			classEntries = newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
+			codegenEntries = newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
 		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		captureBuildDir(path, projectDir, artifactEntries, classEntries, codegenEntries)
 	})
 
 	return snapshot
@@ -464,42 +555,35 @@ func FindGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 }
 
 func FindGeneratedWithMetadata(projectDir string, startedAt time.Time, snapshot Snapshot, hints []string) GeneratedResult {
-	hints, hintsTruncated := boundScanHints(hints)
+	hints, hintsTruncated := resolveScanHints(projectDir, hints)
 	threshold := startedAt.Add(-artifactTimeSkew)
 	collector := newArtifactCollector(projectDir)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.SnapshotTruncated = snapshot.Metadata.Truncated()
 	collector.metadata.Truncated = hintsTruncated || collector.metadata.SnapshotTruncated
+	if len(hints) > 0 {
+		collector.pinHints()
+		defer collector.closeHints()
+	}
 	classCount := 0
 	codegenCount := 0
 
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			collector.addError(path, walkErr)
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			collector.addError(path, err)
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			scanBuildDir(buildDir, projectDir, threshold, snapshot, collector, hints, &classCount, &codegenCount)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		scanBuildDir(path, projectDir, threshold, snapshot, collector, hints, &classCount, &codegenCount)
 	})
 
 	for _, hint := range hints {
 		addHintArtifact(hint, projectDir, threshold, snapshot, collector)
 	}
 
-	metadata := collector.finish()
+	metadata := collector.finishScan()
+	if collector.rootChanged {
+		return GeneratedResult{Metadata: metadata}
+	}
 	return GeneratedResult{
 		Artifacts:    collector.artifacts,
 		ClassCount:   classCount,
@@ -517,39 +601,40 @@ func FindAvailableWithMetadata(projectDir string, hints []string) AvailableResul
 }
 
 func FindAvailableScopedWithMetadata(projectDir string, hints, projectPrefixes []string) AvailableResult {
-	hints, hintsTruncated := boundScanHints(hints)
+	hints, hintsTruncated := resolveScanHints(projectDir, hints)
 	collector := newScopedArtifactCollector(projectDir, projectPrefixes)
 	collector.metadata.HintsTruncated = hintsTruncated
 	collector.metadata.Truncated = hintsTruncated
+	if len(hints) > 0 {
+		collector.pinHints()
+		defer collector.closeHints()
+	}
 
-	_ = filepath.WalkDir(projectDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			collector.addError(path, walkErr)
-			return nil
+	walkBuildDirs(projectDir, func(path string, err error) {
+		if err != nil {
+			collector.addError(path, err)
+			return
 		}
-		if buildDir, ok, skip := buildDirPath(path, entry); ok {
-			scanAvailableBuildDir(buildDir, projectDir, collector, hints)
-			if skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if ShouldSkipDir(entry) {
-			return filepath.SkipDir
-		}
-
-		return nil
+		scanAvailableBuildDir(path, projectDir, collector, hints)
 	})
 
 	for _, hint := range hints {
 		addAvailableHintArtifact(hint, projectDir, collector)
 	}
 
-	metadata := collector.finish()
+	metadata := collector.finishScan()
 	return AvailableResult{Artifacts: collector.artifacts, Metadata: metadata}
+}
+
+func resolveScanHints(projectDir string, hints []string) ([]string, bool) {
+	bounded, truncated := boundScanHints(hints)
+	resolved := bounded[:0]
+	for _, hint := range bounded {
+		if path, ok := resolveArtifactHintPath(projectDir, hint); ok {
+			resolved = append(resolved, path)
+		}
+	}
+	return resolved, truncated
 }
 
 func boundScanHints(hints []string) ([]string, bool) {
@@ -601,26 +686,215 @@ type HintScanMetadata struct {
 	Truncated   bool
 }
 
+// hintFinder returns the bounds of the first match at or after offset.
+type hintFinder func(text string, offset int) (start, end int, ok bool)
+
+type hintFinders struct {
+	rooted    hintFinder
+	relative  hintFinder
+	quoted    hintFinder
+	extension hintFinder
+}
+
+// The patterns define a hint. asciiHintFinders returns the same matches in one
+// pass, but only for ASCII text: (?i) also folds some non-ASCII letters.
+var (
+	regexpHintFinders = hintFinders{
+		rooted:    regexpHintFinder(rootedArtifactHintPattern),
+		relative:  regexpHintFinder(relativeArtifactHintPattern),
+		quoted:    regexpHintFinder(quotedArtifactHintPattern),
+		extension: regexpHintFinder(artifactExtensionPattern),
+	}
+	asciiHintFinders = hintFinders{
+		rooted:    findRootedHint,
+		relative:  findRelativeHint,
+		quoted:    findQuotedHint,
+		extension: findHintExtension,
+	}
+)
+
+func findersFor(text string) hintFinders {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return regexpHintFinders
+		}
+	}
+	return asciiHintFinders
+}
+
+func regexpHintFinder(pattern *regexp.Regexp) hintFinder {
+	return func(text string, offset int) (int, int, bool) {
+		match := pattern.FindStringIndex(text[offset:])
+		if match == nil {
+			return 0, 0, false
+		}
+		return offset + match[0], offset + match[1], true
+	}
+}
+
+// findRootedHint implements rootedArtifactHintPattern.
+func findRootedHint(text string, offset int) (int, int, bool) {
+	for start := offset; start < len(text); start++ {
+		i := hintRootEnd(text, start)
+		if i < 0 {
+			continue
+		}
+		for ; i < len(text) && !isHintQuoteOrAngle(text[i]); i++ {
+			if end := hintExtensionEnd(text, i, false); end >= 0 {
+				if end+1 < len(text) && isSlash(text[end]) && isRootedHintTail(text[end+1]) {
+					for end++; end < len(text) && isRootedHintTail(text[end]); end++ {
+					}
+				}
+				return start, end, true
+			}
+		}
+		// No start before i can match: its path would have to cross text[i].
+		start = i
+	}
+	return 0, 0, false
+}
+
+// hintRootEnd returns the end of a path root at start, with or without one
+// file:// scheme before it, or -1.
+func hintRootEnd(text string, start int) int {
+	const scheme = "file://"
+	if len(text)-start > len(scheme) && strings.EqualFold(text[start:start+len(scheme)], scheme) {
+		start += len(scheme)
+	}
+	rest := text[start:]
+	switch {
+	case rest[0] == '/':
+		return start + 1
+	case strings.HasPrefix(rest, "./"):
+		return start + 2
+	case strings.HasPrefix(rest, "../"):
+		return start + 3
+	case len(rest) >= 3 && isASCIILetter(rest[0]) && rest[1] == ':' && isSlash(rest[2]):
+		return start + 3
+	default:
+		return -1
+	}
+}
+
+// findRelativeHint implements relativeArtifactHintPattern.
+func findRelativeHint(text string, offset int) (int, int, bool) {
+	for start := offset; start < len(text); start++ {
+		i := start
+		for i < len(text) && isHintNameByte(text[i]) {
+			i++
+		}
+		if i == start || i == len(text) || !isSlash(text[i]) {
+			start = i
+			continue
+		}
+		for i++; i < len(text) && isRelativeHintByte(text[i]); i++ {
+			if end := hintExtensionEnd(text, i, false); end >= 0 {
+				if end < len(text) && isSlash(text[end]) {
+					for end++; end < len(text) && isRelativeHintByte(text[end]); end++ {
+					}
+				}
+				return start, end, true
+			}
+		}
+		// No start before i can match: its path would have to cross text[i].
+		start = i
+	}
+	return 0, 0, false
+}
+
+// findQuotedHint implements quotedArtifactHintPattern.
+func findQuotedHint(text string, offset int) (int, int, bool) {
+	open := -1
+	found := false
+	for i := offset; i < len(text); i++ {
+		if text[i] == '"' || text[i] == '\'' {
+			if found {
+				return open, i + 1, true
+			}
+			open = i
+			continue
+		}
+		if open < 0 || found || i == open+1 {
+			continue
+		}
+		end := hintExtensionEnd(text, i, false)
+		found = end >= 0 && end < len(text) && (text[end] == '"' || text[end] == '\'' || isSlash(text[end]))
+	}
+	return 0, 0, false
+}
+
+// findHintExtension implements artifactExtensionPattern.
+func findHintExtension(text string, offset int) (int, int, bool) {
+	for i := offset; i < len(text); i++ {
+		if end := hintExtensionEnd(text, i, true); end >= 0 {
+			return i, end, true
+		}
+	}
+	return 0, 0, false
+}
+
+// hintExtensionEnd returns the end of the extension that starts at text[dot],
+// or -1. With wordEnd set, a word character must not follow the extension.
+func hintExtensionEnd(text string, dot int, wordEnd bool) int {
+	if text[dot] != '.' {
+		return -1
+	}
+	for _, extension := range hintExtensions {
+		end := dot + len(extension)
+		if end > len(text) || text[dot+1]|0x20 != extension[1] || !strings.EqualFold(text[dot:end], extension) {
+			continue
+		}
+		if wordEnd && end < len(text) && isWordByte(text[end]) {
+			continue
+		}
+		return end
+	}
+	return -1
+}
+
+func isASCIILetter(b byte) bool {
+	b |= 0x20
+	return b >= 'a' && b <= 'z'
+}
+
+func isWordByte(b byte) bool {
+	return isASCIILetter(b) || b >= '0' && b <= '9' || b == '_'
+}
+
+func isSlash(b byte) bool { return b == '/' || b == '\\' }
+
+func isHintNameByte(b byte) bool { return isWordByte(b) || b == '.' || b == '-' }
+
+func isRelativeHintByte(b byte) bool { return isHintNameByte(b) || isSlash(b) || b == ' ' }
+
+func isHintQuoteOrAngle(b byte) bool { return b == '"' || b == '\'' || b == '<' || b == '>' }
+
+func isRootedHintTail(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\f', '\r', ':', ',', ';':
+		return false
+	}
+	return !isHintQuoteOrAngle(b)
+}
+
 type hintMatcher struct {
-	pattern *regexp.Regexp
-	offset  int
-	start   int
-	end     int
-	done    bool
+	find   hintFinder
+	offset int
+	start  int
+	end    int
+	done   bool
 }
 
 func (m *hintMatcher) advance(text string) {
 	if m.done {
 		return
 	}
-	match := m.pattern.FindStringIndex(text[m.offset:])
-	if match == nil {
+	start, end, ok := m.find(text, m.offset)
+	if !ok {
 		m.done = true
 		return
 	}
-	m.start = m.offset + match[0]
-	m.end = m.offset + match[1]
-	m.offset = m.end
+	m.start, m.end, m.offset = start, end, end
 }
 
 // ScanHints streams raw candidate matches from one log line. It keeps
@@ -628,16 +902,14 @@ func (m *hintMatcher) advance(text string) {
 // unbounded FindAll result. Limits are applied before the callback; pass zero
 // for both limits when the caller needs complete, allocation-bounded parsing.
 func ScanHints(text string, maxCount, maxBytes int, visit func(string)) HintScanMetadata {
-	return scanHintCandidates(text, maxCount, maxBytes, visit, true)
-}
-
-func scanHintCandidates(text string, maxCount, maxBytes int, visit func(string), includeQuoted bool) HintScanMetadata {
-	matchers := []hintMatcher{
-		{pattern: rootedArtifactHintPattern},
-		{pattern: relativeArtifactHintPattern},
+	if strings.IndexByte(text, '.') < 0 {
+		return HintScanMetadata{} // Every hint has an extension.
 	}
-	if includeQuoted {
-		matchers = append(matchers, hintMatcher{pattern: quotedArtifactHintPattern})
+	finders := findersFor(text)
+	matchers := [...]hintMatcher{
+		{find: finders.rooted},
+		{find: finders.relative},
+		{find: finders.quoted},
 	}
 	for i := range matchers {
 		matchers[i].advance(text)
@@ -667,8 +939,8 @@ func scanHintCandidates(text string, maxCount, maxBytes int, visit func(string),
 			continue
 		}
 
-		if includeQuoted && best == len(matchers)-1 {
-			quoted := scanQuotedHintCandidates(text, start, end, maxCount, maxBytes, metadata, visit)
+		if best == len(matchers)-1 {
+			quoted := scanQuotedHintCandidates(finders.extension, text, start, end, maxCount, maxBytes, metadata, visit)
 			metadata.Parsed += quoted.Parsed
 			metadata.ParsedBytes += quoted.ParsedBytes
 			if quoted.Truncated {
@@ -689,7 +961,7 @@ func scanHintCandidates(text string, maxCount, maxBytes int, visit func(string),
 	return metadata
 }
 
-func scanQuotedHintCandidates(text string, start, end, maxCount, maxBytes int, current HintScanMetadata, visit func(string)) HintScanMetadata {
+func scanQuotedHintCandidates(findExtension hintFinder, text string, start, end, maxCount, maxBytes int, current HintScanMetadata, visit func(string)) HintScanMetadata {
 	if end-start < 2 {
 		return HintScanMetadata{}
 	}
@@ -701,27 +973,25 @@ func scanQuotedHintCandidates(text string, start, end, maxCount, maxBytes int, c
 	}
 
 	content := text[start+1 : end-1]
-	if !hasMultipleArtifactExtensions(content) {
+	if !hasMultipleArtifactExtensions(findExtension, content) {
 		var metadata HintScanMetadata
 		acceptHintCandidate(content, remainingHintCount(maxCount, current.Parsed), remainingHintBytes(maxBytes, current.ParsedBytes), &metadata, visit)
 		return metadata
 	}
 
-	return scanQuotedMultipleArtifactPaths(content, remainingHintCount(maxCount, current.Parsed), remainingHintBytes(maxBytes, current.ParsedBytes), visit)
+	return scanQuotedMultipleArtifactPaths(findExtension, content, remainingHintCount(maxCount, current.Parsed), remainingHintBytes(maxBytes, current.ParsedBytes), visit)
 }
 
-func scanQuotedMultipleArtifactPaths(text string, maxCount, maxBytes int, visit func(string)) HintScanMetadata {
+func scanQuotedMultipleArtifactPaths(findExtension hintFinder, text string, maxCount, maxBytes int, visit func(string)) HintScanMetadata {
 	metadata := HintScanMetadata{}
 	offset := 0
 	previousEnd := 0
 	first := true
 	for {
-		match := artifactExtensionPattern.FindStringIndex(text[offset:])
-		if match == nil {
+		start, end, ok := findExtension(text, offset)
+		if !ok {
 			break
 		}
-		start := offset + match[0]
-		end := offset + match[1]
 		if !first && !quotedPathBoundary(text[previousEnd:start]) {
 			previousEnd = end
 			offset = end
@@ -746,23 +1016,19 @@ func scanQuotedMultipleArtifactPaths(text string, maxCount, maxBytes int, visit 
 	return metadata
 }
 
-func hasMultipleArtifactExtensions(text string) bool {
-	first := artifactExtensionPattern.FindStringIndex(text)
-	if first == nil {
-		return false
-	}
-	previousEnd := first[1]
-	for {
-		next := artifactExtensionPattern.FindStringIndex(text[previousEnd:])
-		if next == nil {
+func hasMultipleArtifactExtensions(findExtension hintFinder, text string) bool {
+	_, previousEnd, ok := findExtension(text, 0)
+	for ok {
+		var start, end int
+		if start, end, ok = findExtension(text, previousEnd); !ok {
 			return false
 		}
-		start := previousEnd + next[0]
 		if quotedPathBoundary(text[previousEnd:start]) {
 			return true
 		}
-		previousEnd += next[1]
+		previousEnd = end
 	}
+	return false
 }
 
 func quotedPathBoundary(segment string) bool {
@@ -871,55 +1137,43 @@ func ShouldSkipDir(entry fs.DirEntry) bool {
 	}
 }
 
-func buildDirPath(path string, entry fs.DirEntry) (string, bool, bool) {
-	if entry.Name() != "build" {
-		return "", false, false
-	}
-	if entry.IsDir() {
-		return path, true, true
-	}
-	if entry.Type()&fs.ModeSymlink == 0 {
-		return "", false, false
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		return "", false, false
-	}
-	return path, true, false
-}
-
 func captureBuildDir(buildDir, projectDir string, artifacts, classes, codegen *snapshotEntryRetainer) {
 	for _, root := range artifactRoots {
 		captureArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, artifacts)
 	}
 
-	captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, func(path string) bool {
-		return true
-	})
+	captureMatchingFiles(filepath.Join(buildDir, "classes"), projectDir, classes, true)
+	captureMatchingFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, classes, true)
+	captureMatchingFiles(filepath.Join(buildDir, "generated"), projectDir, codegen, false)
 }
 
 func scanBuildDir(buildDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string, classCount, codegenCount *int) {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
+		defer closeLink()
+	}
 	for _, root := range artifactRoots {
 		scanArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, threshold, snapshot, collector, hints)
 	}
-	*classCount += countChangedFiles(filepath.Join(buildDir, "classes"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	*classCount += countChangedFiles(filepath.Join(buildDir, "tmp", "kotlin-classes"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, func(path string) bool {
-		return strings.HasSuffix(strings.ToLower(path), ".class")
-	})
-	*codegenCount += countChangedFiles(filepath.Join(buildDir, "generated"), projectDir, threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, func(path string) bool {
-		return true
-	})
+	classes := func(dir string) int {
+		return collector.countChangedFiles(dir, threshold, snapshot.Captured, snapshot.Metadata.ClassEntries.Truncated, snapshot.ClassEntries, true)
+	}
+	*classCount += classes(filepath.Join(buildDir, "classes"))
+	*classCount += classes(filepath.Join(buildDir, "tmp", "kotlin-classes"))
+	*codegenCount += collector.countChangedFiles(filepath.Join(buildDir, "generated"), threshold, snapshot.Captured, snapshot.Metadata.CodegenEntries.Truncated, snapshot.CodegenEntries, false)
 }
 
 func scanAvailableBuildDir(buildDir, projectDir string, collector *artifactCollector, hints []string) {
+	closeLink, ok := collector.bindBuildLink(buildDir)
+	if !ok {
+		return
+	}
+	if closeLink != nil {
+		defer closeLink()
+	}
 	for _, root := range artifactRoots {
 		scanAvailableArtifactRoot(filepath.Join(append([]string{buildDir}, root.parts...)...), projectDir, collector, hints)
 	}
@@ -935,28 +1189,36 @@ func captureArtifactRoot(rootDir, projectDir string, retainer *snapshotEntryReta
 		if walkErr != nil {
 			return nil
 		}
-		if entry.IsDir() {
-			artifact, state, ok := buildArtifact(path, entry, projectDir)
-			if ok {
-				retainer.retain(artifact.Path, state)
-				return filepath.SkipDir
-			}
-			return nil
-		}
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-
-		artifact, state, ok := buildArtifact(path, entry, projectDir)
+		artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, true, nil, nil, filepath.WalkDir)
 		if !ok {
 			return nil
 		}
+		if state.partial {
+			retainer.metadata.partial = true
+		}
 		retainer.retain(artifact.Path, state)
+		if entry.IsDir() {
+			return filepath.SkipDir
+		}
 		return nil
 	})
 }
 
-func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
+func walkArtifactRoot(rootDir string, collector *artifactCollector, hints []string, visit func(string, fs.DirEntry) error) {
+	if collector.linkedBuild != nil {
+		dir, err := collector.openOutputDirectory(rootDir)
+		if dir == nil {
+			collector.setCoverage(rootDir, hints, false)
+			collector.addError(rootDir, err)
+			return
+		}
+		defer dir.close()
+		walkArtifactEntries(rootDir, collector, hints, dir, visit)
+		return
+	}
 	info, err := os.Stat(rootDir)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -968,19 +1230,112 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 		return
 	}
 
-	complete := true
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+	walkArtifactEntries(rootDir, collector, hints, nil, visit)
+}
+
+func walkArtifactEntries(rootDir string, collector *artifactCollector, hints []string, dir *directHint, visit func(string, fs.DirEntry) error) {
+	collector.setCoverage(rootDir, hints, true)
+	var partialDirs []string
+	walkEntry := func(path string, entry fs.DirEntry, walkErr error) error {
+		for len(partialDirs) > 0 && !strings.HasPrefix(path, partialDirs[len(partialDirs)-1]) {
+			partialDirs = partialDirs[:len(partialDirs)-1]
+		}
 		if walkErr != nil {
-			complete = false
-			collector.addError(path, walkErr)
+			if len(hints) > 0 {
+				partialDirs = append(partialDirs, path+string(filepath.Separator))
+			}
+			collector.setCoverage(path, hints, false)
+			collector.addWalkError(rootDir, path, walkErr)
 			return nil
 		}
-		if entry.IsDir() {
-			artifact, state, ok := buildArtifact(path, entry, projectDir)
-			if ok && shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
-				if collector.add(artifact) {
-					return filepath.SkipDir
+		if entry.Type()&fs.ModeSymlink != 0 {
+			// WalkDir skips links. Retry explicit hints through the pinned project.
+			collector.setCoverage(path, hints, false)
+			return nil
+		}
+		// WalkDir can still return children after a directory read error.
+		if n := len(partialDirs); n > 0 {
+			relative := strings.TrimPrefix(path, partialDirs[n-1])
+			if !strings.ContainsRune(relative, filepath.Separator) {
+				collector.setCoverage(path, hints, true)
+			}
+		}
+		var pinned *rootedArtifactEntry
+		var err error
+		if dir == nil {
+			pinned, err = collector.rootedEntry(path, entry)
+		} else if entry.IsDir() {
+			pinned, err = dir.openedBundle(rootDir, path, entry)
+		}
+		if err != nil {
+			collector.setCoverage(path, hints, false)
+			collector.addError(rootDir, err)
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if pinned != nil {
+			defer pinned.hint.close()
+			entry = pinned
+		}
+		err = visit(path, entry)
+		if err == filepath.SkipDir && len(hints) > 0 && strings.EqualFold(filepath.Ext(path), ".framework") {
+			collector.keepOuterBundle(path, entry, hints)
+		}
+		return err
+	}
+	if dir != nil {
+		_ = dir.walkDir(rootDir, walkEntry)
+	} else {
+		_ = filepath.WalkDir(rootDir, walkEntry)
+	}
+}
+
+// A scoped hint can use another spelling of a directory the walk pruned.
+// Keep that spelling, but only collapse aliases of the bundle we visited.
+func (c *artifactCollector) keepOuterBundle(path string, entry fs.DirEntry, hints []string) {
+	for i, hint := range hints {
+		if c.isHintCoveredExact(hint) || !strings.EqualFold(filepath.Ext(hint), ".xcframework") {
+			continue
+		}
+		for j := range hint {
+			if hint[j] != filepath.Separator || !strings.EqualFold(filepath.Base(hint[:j]), entry.Name()) {
+				continue
+			}
+			parent := hint[:j]
+			walked, err := entry.Info()
+			if err != nil || !c.sameHintFile(parent, walked) {
+				continue
+			}
+			hints[i] = parent
+			if c.matchesScope(Artifact{Path: relativeArtifactPath(c.projectDir, path)}) {
+				if c.coveredHints == nil {
+					c.coveredHints = make(map[string]bool)
 				}
+				c.coveredHints[parent] = true
+			}
+			break
+		}
+	}
+}
+
+func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector, hints []string) {
+	walkArtifactRoot(rootDir, collector, hints, func(path string, entry fs.DirEntry) error {
+		if entry.IsDir() {
+			var baseline *bundleSnapshotEvidence
+			if snapshot.Captured {
+				if before, ok := snapshot.ArtifactEntries[relativeArtifactPath(projectDir, path)]; ok && before.partial {
+					baseline = before.bundle
+				}
+			}
+			artifact, state, ok := buildArtifactWithBaseline(path, entry, projectDir, false, baseline, collector.addError, filepath.WalkDir)
+			if ok {
+				if shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
+					collector.add(artifact)
+				}
+				// Capture records the whole bundle, including its nested outputs, as one artifact.
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -988,125 +1343,97 @@ func scanArtifactRoot(rootDir, projectDir string, threshold time.Time, snapshot 
 			return nil
 		}
 
-		artifact, state, ok := buildArtifact(path, entry, projectDir)
+		artifact, state, ok := buildArtifact(path, entry, projectDir, collector.addError)
 		if !ok || !shouldReportState(artifact.Path, state, threshold, snapshot.Captured, snapshot.Metadata.ArtifactEntries.Truncated, snapshot.ArtifactEntries) {
 			return nil
 		}
 		collector.add(artifact)
 		return nil
 	})
-	if complete {
-		collector.addCoverage(rootDir, hints)
-	}
 }
 
-func captureMatchingFiles(rootDir, projectDir string, retainer *snapshotEntryRetainer, match func(path string) bool) {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
+func relativeArtifactPath(projectDir, path string) string {
+	relativePath, err := filepath.Rel(projectDir, path)
+	if err != nil {
+		relativePath = path
+	}
+	return filepath.ToSlash(relativePath)
+}
+
+func addHintArtifact(resolvedPath, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector) {
+	if collector.isHintCoveredExact(resolvedPath) {
+		return
+	}
+	hint := collector.openHint(resolvedPath)
+	if hint == nil {
+		return
+	}
+	defer hint.close()
+	entry := hint.info
+	if _, ok := artifactKind(filepath.Base(resolvedPath), entry.IsDir()); !ok {
+		return
+	}
+	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
+	if !collector.matchesScope(Artifact{Path: artifactPath}) || !collector.canClaimResolvedHint(resolvedPath, entry) {
+		return
+	}
+	dirEntry := hintEntry{fs.FileInfoToDirEntry(entry), filepath.Base(resolvedPath)}
+	var baseline *bundleSnapshotEvidence
+	if snapshot.Captured && entry.IsDir() {
+		if before, ok := snapshot.ArtifactEntries[artifactPath]; ok && before.partial {
+			baseline = before.bundle
+		}
+	}
+	artifact, state, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, baseline, collector.addError, hint.walkDir)
+	// Remember the exact lookup even when unchanged. Only a reported hit
+	// can suppress other spellings that identify the same file.
+	claim := claimedHint{path: resolvedPath}
+	if ok && shouldReportHintState(artifact.Path, state, threshold, snapshot) {
+		claim.info = entry
+		collector.add(artifact)
+	}
+	collector.claimedHints = append(collector.claimedHints, claim)
+}
+
+func addAvailableHintArtifact(resolvedPath, projectDir string, collector *artifactCollector) {
+	if collector.isHintCoveredExact(resolvedPath) {
+		return
+	}
+	hint := collector.openHint(resolvedPath)
+	if hint == nil {
+		return
+	}
+	defer hint.close()
+	entry := hint.info
+	if _, ok := artifactKind(filepath.Base(resolvedPath), entry.IsDir()); !ok {
+		return
+	}
+	artifactPath := relativeArtifactPath(projectDir, resolvedPath)
+	if !collector.matchesScope(Artifact{Path: artifactPath}) {
+		return
+	}
+	if !collector.claimResolvedHint(resolvedPath, entry) {
 		return
 	}
 
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if !match(filepath.ToSlash(path)) {
-			return nil
-		}
-
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
-		if !ok {
-			return nil
-		}
-		retainer.retain(relativePath, state)
-		return nil
-	})
-}
-
-func countChangedFiles(rootDir, projectDir string, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry, match func(path string) bool) int {
-	info, err := os.Stat(rootDir)
-	if err != nil || !info.IsDir() {
-		return 0
-	}
-
-	count := 0
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if !match(filepath.ToSlash(path)) {
-			return nil
-		}
-
-		relativePath, state, ok := buildTrackedFile(path, entry, projectDir)
-		if !ok || !shouldReportState(relativePath, state, threshold, useSnapshot, snapshotTruncated, beforeEntries) {
-			return nil
-		}
-		count++
-		return nil
-	})
-
-	return count
-}
-
-func addHintArtifact(hint, projectDir string, threshold time.Time, snapshot Snapshot, collector *artifactCollector) {
-	resolvedPath, ok := resolveArtifactHintPath(projectDir, hint)
+	dirEntry := hintEntry{fs.FileInfoToDirEntry(entry), filepath.Base(resolvedPath)}
+	artifact, _, ok := buildArtifactWithBaseline(resolvedPath, dirEntry, projectDir, false, nil, collector.addError, hint.walkDir)
 	if !ok {
-		return
-	}
-
-	entry, err := os.Lstat(resolvedPath)
-	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
-		return
-	}
-
-	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, state, ok := buildArtifact(resolvedPath, dirEntry, projectDir)
-	if !ok {
-		return
-	}
-	if !shouldReportHintState(artifact.Path, state, threshold, snapshot) {
-		return
-	}
-	if collector.covered(resolvedPath) {
-		// A complete scan already covered this path. Do not turn a repeated log
-		// hint into a second discovery after the original candidate was evicted.
 		return
 	}
 	collector.add(artifact)
 }
 
-func addAvailableHintArtifact(hint, projectDir string, collector *artifactCollector) {
-	resolvedPath, ok := resolveArtifactHintPath(projectDir, hint)
-	if !ok {
-		return
-	}
-
-	entry, err := os.Lstat(resolvedPath)
-	if err != nil || entry.Mode()&fs.ModeSymlink != 0 {
-		return
-	}
-
-	dirEntry := fs.FileInfoToDirEntry(entry)
-	artifact, _, ok := buildArtifact(resolvedPath, dirEntry, projectDir)
-	if !ok {
-		return
-	}
-	if collector.covered(resolvedPath) {
-		return
-	}
-	collector.add(artifact)
+func buildArtifact(path string, entry fs.DirEntry, projectDir string, reportError func(string, error)) (Artifact, SnapshotEntry, bool) {
+	return buildArtifactWithBaseline(path, entry, projectDir, false, nil, reportError, filepath.WalkDir)
 }
 
-func buildArtifact(path string, entry fs.DirEntry, projectDir string) (Artifact, SnapshotEntry, bool) {
+func buildArtifactWithBaseline(path string, entry fs.DirEntry, projectDir string, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error), walk func(string, fs.WalkDirFunc) error) (Artifact, SnapshotEntry, bool) {
 	info, err := entry.Info()
 	if err != nil {
+		if reportError != nil {
+			reportError(path, err)
+		}
 		return Artifact{}, SnapshotEntry{}, false
 	}
 
@@ -1115,10 +1442,7 @@ func buildArtifact(path string, entry fs.DirEntry, projectDir string) (Artifact,
 		return Artifact{}, SnapshotEntry{}, false
 	}
 
-	relativePath, err := filepath.Rel(projectDir, path)
-	if err != nil {
-		relativePath = path
-	}
+	artifactPath := relativeArtifactPath(projectDir, path)
 
 	state := SnapshotEntry{
 		ModTimeUnixNano: info.ModTime().UnixNano(),
@@ -1126,38 +1450,70 @@ func buildArtifact(path string, entry fs.DirEntry, projectDir string) (Artifact,
 		Kind:            kind,
 	}
 	if entry.IsDir() {
-		state = directorySnapshot(path, info.ModTime())
+		if pinned, ok := entry.(*rootedArtifactEntry); ok {
+			walk = pinned.hint.walkDir
+		}
+		state = directorySnapshot(path, info.ModTime(), captureEvidence, baseline, reportError, walk)
 		state.Kind = kind
 	}
 
 	return Artifact{
 		Kind:      kind,
-		Path:      filepath.ToSlash(relativePath),
+		Path:      artifactPath,
 		SizeBytes: state.SizeBytes,
 	}, state, true
 }
 
-func buildTrackedFile(path string, entry fs.DirEntry, projectDir string) (string, SnapshotEntry, bool) {
-	info, err := entry.Info()
-	if err != nil {
-		return "", SnapshotEntry{}, false
+func snapshotChanged(before, current SnapshotEntry, threshold time.Time) bool {
+	if before.partial {
+		// A newly readable file can raise the maximum timestamp without a rebuild.
+		if before.bundle == nil || current.bundle == nil {
+			return false
+		}
+		if before.bundle.rootModTimeUnixNano != current.bundle.rootModTimeUnixNano {
+			return true
+		}
+		if current.bundle.overflowComparable && before.bundle.overflowSum != current.bundle.overflowSum {
+			return true
+		}
+		return bundleMembersChanged(before.bundle.members, current.bundle)
 	}
-
-	relativePath, err := filepath.Rel(projectDir, path)
-	if err != nil {
-		relativePath = path
+	if current.partial {
+		// A partial size is unreliable. A newer visible timestamp can still show a rebuild.
+		return current.ModTimeUnixNano > before.ModTimeUnixNano && modifiedSince(current.ModTimeUnixNano, threshold)
 	}
+	return before.ModTimeUnixNano != current.ModTimeUnixNano ||
+		before.SizeBytes != current.SizeBytes ||
+		before.Kind != current.Kind
+}
 
-	return filepath.ToSlash(relativePath), SnapshotEntry{
-		ModTimeUnixNano: info.ModTime().UnixNano(),
-		SizeBytes:       info.Size(),
-	}, true
+func bundleMembersChanged(beforeMembers []bundleMemberSnapshot, current *bundleSnapshotEvidence) bool {
+	if len(beforeMembers) == 0 {
+		return false
+	}
+	currentByPath := make(map[string]bundleMemberSnapshot, len(current.members))
+	for _, member := range current.members {
+		currentByPath[member.relPath] = member
+	}
+	for _, prev := range beforeMembers {
+		cur, ok := currentByPath[prev.relPath]
+		if !ok {
+			if !current.visibility.incomplete && !current.visibility.excluded(prev.relPath) {
+				return true
+			}
+			continue
+		}
+		if cur.modTimeUnixNano != prev.modTimeUnixNano || cur.sizeBytes != prev.sizeBytes {
+			return true
+		}
+	}
+	return false
 }
 
 func shouldReportState(path string, current SnapshotEntry, threshold time.Time, useSnapshot, snapshotTruncated bool, beforeEntries map[string]SnapshotEntry) bool {
 	if useSnapshot {
 		if before, ok := beforeEntries[path]; ok {
-			return before != current
+			return snapshotChanged(before, current, threshold)
 		}
 		if !snapshotTruncated {
 			return true
@@ -1172,7 +1528,7 @@ func shouldReportState(path string, current SnapshotEntry, threshold time.Time, 
 func shouldReportHintState(path string, current SnapshotEntry, threshold time.Time, snapshot Snapshot) bool {
 	if snapshot.Captured {
 		if before, ok := snapshot.ArtifactEntries[path]; ok {
-			return before != current
+			return snapshotChanged(before, current, threshold)
 		}
 	}
 	return modifiedSince(current.ModTimeUnixNano, threshold)
@@ -1183,27 +1539,11 @@ func modifiedSince(modTimeUnixNano int64, threshold time.Time) bool {
 }
 
 func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCollector, hints []string) {
-	info, err := os.Stat(rootDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			collector.addError(rootDir, err)
-		}
-		return
-	}
-	if !info.IsDir() {
-		return
-	}
-
-	complete := true
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			complete = false
-			collector.addError(path, walkErr)
-			return nil
-		}
+	walkArtifactRoot(rootDir, collector, hints, func(path string, entry fs.DirEntry) error {
 		if entry.IsDir() {
-			artifact, _, ok := buildArtifact(path, entry, projectDir)
-			if ok && collector.add(artifact) {
+			artifact, _, ok := buildArtifact(path, entry, projectDir, collector.addError)
+			if ok {
+				collector.add(artifact)
 				return filepath.SkipDir
 			}
 			return nil
@@ -1212,16 +1552,13 @@ func scanAvailableArtifactRoot(rootDir, projectDir string, collector *artifactCo
 			return nil
 		}
 
-		artifact, _, ok := buildArtifact(path, entry, projectDir)
+		artifact, _, ok := buildArtifact(path, entry, projectDir, collector.addError)
 		if !ok {
 			return nil
 		}
 		collector.add(artifact)
 		return nil
 	})
-	if complete {
-		collector.addCoverage(rootDir, hints)
-	}
 }
 
 func sortArtifacts(artifacts []Artifact) {
@@ -1317,29 +1654,51 @@ func normalizeArtifactHint(hint string) string {
 	hint = strings.TrimSpace(hint)
 	hint = strings.TrimPrefix(hint, "file://")
 	hint = strings.Trim(hint, `"'()[]{}<>`)
-	hint = strings.TrimRight(hint, ".,;:")
-	hint = strings.TrimRight(hint, `/\`)
-	hint = trimDirectoryArtifactSuffix(hint)
-	return hint
+	return trimDirectoryArtifactSuffix(hint)
 }
 
-func trimDirectoryArtifactSuffix(hint string) string {
-	lower := strings.ToLower(hint)
-	for _, ext := range []string{".xcframework", ".framework"} {
-		index := strings.Index(lower, ext)
-		if index < 0 {
+func trimDirectoryArtifactSuffix(raw string) string {
+	hint := strings.TrimRight(raw, ".,;:")
+	hint = strings.TrimRight(hint, `/\`)
+	// Measure boundaries in the original path. Unicode case conversion can change its byte length.
+	end, dot := len(hint), -1
+	for i := 0; i <= len(hint); i++ {
+		if i < len(hint) && hint[i] == '.' {
+			dot = i
+		}
+		if dot < 0 || (i < len(hint) && hint[i] != '/' && hint[i] != '\\') {
 			continue
 		}
-		end := index + len(ext)
-		if end == len(hint) {
-			return hint
+		// An XCFramework takes precedence over an enclosing framework.
+		if strings.EqualFold(hint[dot:i], ".xcframework") {
+			if !leavesBundle(raw[i:]) {
+				return hint[:i]
+			}
+			// Fall back only to a native ancestor. Mixed separators can otherwise redirect the lookup.
+			if end == len(hint) || !pathWithin(filepath.Clean(hint[:end]), filepath.Clean(hint[:i])) {
+				return ""
+			}
+			break
 		}
-		next := hint[end]
-		if next == '/' || next == '\\' {
-			return hint[:end]
+		if end == len(hint) && strings.EqualFold(hint[dot:i], ".framework") {
+			end = i
 		}
+		dot = -1
 	}
-	return hint
+	if leavesBundle(raw[end:]) {
+		return ""
+	}
+	return hint[:end]
+}
+
+// Check for a parent step out of the bundle without redirecting lookup to another path.
+func leavesBundle(suffix string) bool {
+	if len(suffix) == 0 || (suffix[0] != '/' && suffix[0] != '\\') || !strings.Contains(suffix, "..") {
+		return false
+	}
+	suffix = strings.TrimLeft(strings.TrimRight(suffix, ",;:"), `/\`)
+	relative := filepath.Clean(strings.ReplaceAll(suffix, `\`, "/"))
+	return relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
@@ -1371,23 +1730,97 @@ func resolveArtifactHintPath(projectDir, hint string) (string, bool) {
 	return absolutePath, true
 }
 
-func directorySnapshot(rootDir string, initialModTime time.Time) SnapshotEntry {
+func directorySnapshot(rootDir string, initialModTime time.Time, captureEvidence bool, baseline *bundleSnapshotEvidence, reportError func(string, error), walk func(string, fs.WalkDirFunc) error) SnapshotEntry {
 	summary := SnapshotEntry{
 		ModTimeUnixNano: initialModTime.UnixNano(),
 	}
-	_ = filepath.WalkDir(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+	var tracked map[string]struct{}
+	var members []bundleMemberSnapshot
+	var fileCount, dirCount int
+	var overflowSum uint64
+	var visibility bundleVisibility
+	overflowComparable := baseline != nil && !baseline.visibility.incomplete
+	baselineVisibility := &visibility
+	if baseline != nil {
+		baselineVisibility = &baseline.visibility
+	}
+	readError := func(path string, err error) {
+		summary.partial = true
+		if captureEvidence || baseline != nil {
+			rel := strings.TrimPrefix(path, rootDir)
+			// Errors under a previously excluded directory do not hide
+			// any file that contributed to the baseline fingerprint.
+			if overflowComparable && !baseline.visibility.excluded(rel) {
+				overflowComparable = false
+			}
+			visibility.omit(rel)
+		}
+		if reportError != nil {
+			reportError(path, err)
+		}
+	}
+	if baseline != nil && len(baseline.members) > 0 {
+		tracked = make(map[string]struct{}, len(baseline.members))
+		for _, member := range baseline.members {
+			tracked[member.relPath] = struct{}{}
+		}
+		members = make([]bundleMemberSnapshot, 0, len(baseline.members))
+	}
+	_ = walk(rootDir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			readError(path, walkErr)
+			return nil
+		}
+		if path == rootDir || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		rel := strings.TrimPrefix(path, rootDir)
+		_, known := tracked[rel]
+		if entry.IsDir() && !known && (!captureEvidence || dirCount >= maxBundleEvidenceDirs) {
 			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
+			readError(path, err)
 			return nil
 		}
-		summary.SizeBytes += info.Size()
-		if modTime := info.ModTime().UnixNano(); modTime > summary.ModTimeUnixNano {
-			summary.ModTimeUnixNano = modTime
+		modTime := info.ModTime().UnixNano()
+		member := bundleMemberSnapshot{relPath: rel, modTimeUnixNano: modTime}
+		if entry.IsDir() {
+			dirCount++
+		} else {
+			member.sizeBytes = info.Size()
+			summary.SizeBytes += member.sizeBytes
+			summary.ModTimeUnixNano = max(summary.ModTimeUnixNano, modTime)
+			if !captureEvidence && baseline == nil {
+				return nil
+			}
+			included := !baselineVisibility.incomplete && !baselineVisibility.excluded(rel)
+			if included {
+				overflowSum ^= maphash.Comparable(bundleSeed, member)
+			}
+			// Reserve extra records for files returned by a partial read.
+			limit := maxBundleEvidenceMembers
+			if !included {
+				limit += maxBundlePartialMembers
+			}
+			if !known && (!captureEvidence || fileCount >= limit) {
+				return nil
+			}
+			fileCount++
 		}
+		member.relPath = strings.Clone(rel)
+		members = append(members, member)
 		return nil
 	})
+	if baseline != nil || (captureEvidence && summary.partial) {
+		summary.bundle = &bundleSnapshotEvidence{
+			rootModTimeUnixNano: initialModTime.UnixNano(),
+			members:             members,
+			overflowSum:         overflowSum,
+			overflowComparable:  overflowComparable,
+			visibility:          visibility,
+		}
+	}
 	return summary
 }

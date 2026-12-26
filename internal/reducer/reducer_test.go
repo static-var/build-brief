@@ -1721,6 +1721,56 @@ func BenchmarkReduceInformationalLargeProject(b *testing.B) {
 	}
 }
 
+func BenchmarkReduceLargeLog(b *testing.B) {
+	lines := []string{
+		"> Task :core:network:compileDebugKotlin UP-TO-DATE",
+		"Caching disabled for task ':feature:login:mergeDebugAssets' because:",
+		"  Build cache is disabled",
+		"Task ':app:processDebugManifest' is not up-to-date because:",
+		"file or directory '/workspace/project/app/src/debug/kotlin', not found",
+		"Resolve mutations for :app:dexBuilderDebug (Thread[Execution worker Thread 4,5,main]) started.",
+		"w: file:///workspace/project/app/src/main/kotlin/com/example/File.kt:12:17 'fun foo(): Unit' is deprecated.",
+		"  Input property 'classpath' file /home/ci/.gradle/caches/modules-2/files-2.1/com.example/core/1.0.0/core-1.0.0.jar has been added.",
+	}
+	logPath := filepath.Join(b.TempDir(), "large.log")
+	content := strings.Repeat(strings.Join(lines, "\n")+"\n", 5000) + "BUILD SUCCESSFUL in 1s\n"
+	if err := os.WriteFile(logPath, []byte(content), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	command := gradle.Command{Executable: "/tmp/gradlew", Args: []string{"build"}, ProjectDir: b.TempDir(), Source: gradle.SourceWrapper}
+	b.SetBytes(int64(len(content)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Reduce(command, runner.Result{RawLogPath: logPath}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestReduceObservesHintsForEveryArtifactExtension(t *testing.T) {
+	t.Parallel()
+
+	extensions := []string{
+		"apk", "aab", "aar", "jar", "war", "ear", "zip", "tgz", "tar", "tar.gz",
+		"framework", "xcframework", "klib", "kexe", "JAR", "XCFramework",
+	}
+	lines := make([]string, 0, len(extensions))
+	for i, extension := range extensions {
+		lines = append(lines, fmt.Sprintf("v1.2 wrote custom/out%d/app.%s", i, extension))
+	}
+	summary, err := Reduce(
+		gradle.Command{Executable: "/tmp/gradlew", Args: []string{"build"}, ProjectDir: t.TempDir(), Source: gradle.SourceWrapper},
+		runner.Result{RawLogPath: writeTestLog(t, lines)},
+	)
+	if err != nil {
+		t.Fatalf("reduce: %v", err)
+	}
+	if summary.ArtifactHintScan == nil || summary.ArtifactHintScan.Observed != len(extensions) {
+		t.Fatalf("expected %d observed hints, got %+v", len(extensions), summary.ArtifactHintScan)
+	}
+}
+
 func TestReducePreservesInformationalReportOutput(t *testing.T) {
 	command := gradle.Command{
 		Executable: "/tmp/gradle",
@@ -1903,6 +1953,15 @@ func TestReduceDoesNotDoubleCountEvictedStandardRootHint(t *testing.T) {
 	}
 	if summary.ArtifactScan == nil || summary.ArtifactScan.Discovered != 21 || summary.ArtifactScan.Reported != 20 || summary.ArtifactScan.Skipped != 1 {
 		t.Fatalf("expected 21 unique artifacts despite repeated standard-root hint, got %+v", summary.ArtifactScan)
+	}
+}
+
+func TestRejectedFrameworkHintIsOmitted(t *testing.T) {
+	hints := newArtifactHintCollector()
+	hints.add("custom-output/Kit.xcframework/../sibling.jar")
+	got := hints.finish()
+	if got == nil || got.Observed != 1 || got.Retained != 0 || got.Omitted != 1 || !got.Truncated {
+		t.Fatalf("rejected path must be counted only as omitted: %+v", got)
 	}
 }
 

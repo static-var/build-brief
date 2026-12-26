@@ -1,6 +1,8 @@
 package reducer
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -239,5 +241,60 @@ func TestDoesNotClassifyGradleDSLMissingMethodAsDependencyResolution(t *testing.
 
 	if hasDiagnostic(summary, "dependency_resolution_failure") {
 		t.Fatalf("did not expect dependency diagnostic in %+v", summary.Diagnostics)
+	}
+}
+
+func TestDiagnoseMissingDependencyAfterWidthChangingPrefix(t *testing.T) {
+	for _, prefix := range []string{"\xff\xff\xff", "\u0130\u0130\u0130", "\u212a\u212a\u212a"} {
+		for _, coordinate := range []string{"a:b:1", "com.example:telemetry-client:9.9.9"} {
+			summary := reduceDiagnosticLog(t, []string{prefix + "Could not find " + coordinate, "BUILD FAILED in 1s"})
+			requireDiagnostic(t, summary, "dependency_resolution_failure")
+		}
+		summary := reduceDiagnosticLog(t, []string{prefix + "Could not find x", "BUILD FAILED in 1s"})
+		if hasDiagnostic(summary, "dependency_resolution_failure") {
+			t.Fatalf("prefix %q: unexpected dependency diagnostic", prefix)
+		}
+	}
+}
+
+func TestDiagnosticNeedlesAreLowerCase(t *testing.T) {
+	for _, rule := range diagnosticRules {
+		for _, needle := range rule.Needles {
+			if needle != strings.ToLower(needle) {
+				t.Errorf("%s: needle %q must be lower case", rule.ID, needle)
+			}
+		}
+	}
+}
+
+func TestNeedleIndexFindsEveryRuleShape(t *testing.T) {
+	rules := make([]diagnosticRule, 0, 130)
+	for i := 0; i < 130; i++ {
+		rules = append(rules, diagnosticRule{ID: fmt.Sprintf("rule-%d", i), Needles: []string{fmt.Sprintf("needle <%d>", i)}})
+	}
+	rules[3].Needles = []string{"#"}
+	rules[4].Needles = []string{"#", "two needles"}
+	rules[70].Needles = []string{"~", "late needle"}
+	rules[80].Needles = []string{""}
+
+	lines := []string{"", "#", "~", "x", "a # b", "two needles #", "late needle", "needle <", "needle <1> needle <63> needle <64> needle <129>"}
+	for i := range rules {
+		lines = append(lines, fmt.Sprintf("needle <%d>", i), fmt.Sprintf("text needle <%d> text", i))
+	}
+	index := newNeedleIndex(rules)
+	for _, line := range lines {
+		want := map[string]bool{}
+		for _, rule := range rules {
+			for _, needle := range rule.Needles {
+				if strings.Contains(line, needle) {
+					want[rule.ID] = true
+				}
+			}
+		}
+		got := map[string]bool{}
+		index.visit(line, func(ruleID string) { got[ruleID] = true })
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("line %q: got rules %v, want %v", line, got, want)
+		}
 	}
 }

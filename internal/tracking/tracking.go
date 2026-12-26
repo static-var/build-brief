@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ const (
 	retentionDays        = 90
 	localGainsDisclosure = "Local-only: Gains history stays on this machine. This report sends no gains data."
 	recentLimit          = 15
+	maxCachedCommands    = 128
 	lockTimeout          = 5 * time.Second
 	lockPollInterval     = 25 * time.Millisecond
 	staleLockAge         = 30 * time.Second
@@ -110,24 +113,33 @@ func EstimateTokens(text string) int {
 }
 
 func EstimateReaderTokens(r io.Reader) (int, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
-	runeCount := 0
+	const highBits = 0x8080808080808080 // An ASCII byte has its high bit clear.
+	reader := bufio.NewReaderSize(r, 32*1024)
+	count := 0
 	for {
-		_, _, err := reader.ReadRune()
-		if err == nil {
-			runeCount++
-			continue
+		// Keep a partial UTF-8 sequence for the next read.
+		tail, err := reader.Peek(utf8.UTFMax)
+		if err != nil {
+			count += utf8.RuneCount(tail)
+			reader.Discard(len(tail))
+			if err == io.EOF {
+				return (count + 3) / 4, nil
+			}
+			return 0, err
 		}
-		if err == io.EOF {
-			break
+		data, _ := reader.Peek(reader.Buffered())
+		for len(data) >= utf8.UTFMax {
+			if len(data) >= 8 && binary.LittleEndian.Uint64(data)&highBits == 0 {
+				count += 8
+				data = data[8:]
+				continue
+			}
+			_, size := utf8.DecodeRune(data)
+			count++
+			data = data[size:]
 		}
-		return 0, err
+		reader.Discard(reader.Buffered() - len(data))
 	}
-
-	if runeCount == 0 {
-		return 0, nil
-	}
-	return (runeCount + 3) / 4, nil
 }
 
 func EstimateFileTokens(path string) (int, error) {
@@ -165,10 +177,11 @@ func RecordRun(record Record) error {
 		}
 
 		cutoff := time.Now().AddDate(0, 0, -retentionDays)
-		filtered := make([]Record, 0, len(records)+1)
+		filtered := records[:0]
+		sanitize := commandLabels(gradle.SanitizeTrackingLine)
 		for _, existing := range records {
 			if existing.Timestamp.After(cutoff) {
-				existing.Command = gradle.SanitizeTrackingLine(existing.Command)
+				existing.Command = sanitize(existing.Command)
 				filtered = append(filtered, existing)
 			}
 		}
@@ -189,7 +202,8 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 		return Report{}, err
 	}
 
-	filtered := make([]Record, 0, len(records))
+	filtered := records[:0]
+	normalize := commandLabels(normalizeHistoricCommand)
 	for _, record := range records {
 		if projectPath != "" && filepath.Clean(record.ProjectPath) != filepath.Clean(projectPath) {
 			continue
@@ -197,7 +211,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 		if strings.EqualFold(record.Mode, "raw") {
 			continue
 		}
-		record.Command = normalizeHistoricCommand(record.Command)
+		record.Command = normalize(record.Command)
 		filtered = append(filtered, record)
 	}
 
@@ -214,7 +228,7 @@ func LoadReport(projectPath string, history bool) (Report, error) {
 		if len(filtered) > recentLimit {
 			filtered = filtered[:recentLimit]
 		}
-		report.Recent = filtered
+		report.Recent = slices.Clone(filtered)
 	}
 
 	return report, nil
@@ -463,6 +477,22 @@ func sanitizeReport(report Report) Report {
 	return report
 }
 
+// Reuse common tasks within a single history scan. Uncached commands still
+// go through the same normalization when the cache is full.
+func commandLabels(normalize func(string) string) func(string) string {
+	cache := make(map[string]string)
+	return func(command string) string {
+		if label, ok := cache[command]; ok {
+			return label
+		}
+		label := normalize(command)
+		if len(cache) < maxCachedCommands {
+			cache[command] = label
+		}
+		return label
+	}
+}
+
 func normalizeHistoricCommand(command string) string {
 	fields := strings.Fields(gradle.SanitizeHistoricCommand(command))
 	if len(fields) == 0 {
@@ -517,13 +547,13 @@ func loadRecords(path string) ([]Record, error) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 
 		var record Record
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
+		if err := json.Unmarshal(line, &record); err != nil {
 			continue
 		}
 		records = append(records, record)
@@ -932,13 +962,17 @@ func writeRecords(path string, records []Record) (err error) {
 		return err
 	}
 
-	encoder := json.NewEncoder(file)
+	buffer := bufio.NewWriterSize(file, 64*1024)
+	encoder := json.NewEncoder(buffer)
 	for _, record := range records {
 		if err := encodeTrackingRecord(encoder, record); err != nil {
 			return err
 		}
 	}
 
+	if err := buffer.Flush(); err != nil {
+		return err
+	}
 	if err := file.Sync(); err != nil {
 		return err
 	}
