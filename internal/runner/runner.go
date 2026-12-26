@@ -25,7 +25,6 @@ type Result struct {
 	StartTime        time.Time          `json:"start_time"`
 	RawLogPath       string             `json:"raw_log_path"`
 	ArtifactSnapshot artifacts.Snapshot `json:"-"`
-	Sandboxed        bool               `json:"-"`
 }
 
 // AncillaryError marks a failure in post-execution maintenance, not Gradle execution or output capture.
@@ -148,20 +147,6 @@ func RunWithOptions(ctx context.Context, command gradle.Command, logDir string, 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, command.Executable, command.Args...)
-	cmd.Dir = command.ProjectDir
-	configureCommand(cmd)
-	sandboxed := antigravitySandbox()
-	if sandboxed {
-		cleanup, err := prepareSandboxGradle(cmd)
-		if err != nil {
-			return Result{}, fmt.Errorf("prepare Gradle sandbox: %w", err)
-		}
-		if cleanup != nil {
-			defer cleanup()
-		}
-	}
-
 	rawLogPath, rawLogFile, err := newRawLogFile(logDir, command.ProjectDir)
 	if err != nil {
 		return Result{}, fmt.Errorf("create raw log file: %w", err)
@@ -186,6 +171,9 @@ func RunWithOptions(ctx context.Context, command gradle.Command, logDir string, 
 		_ = captureWriter.Close()
 	}()
 
+	cmd := exec.CommandContext(runCtx, command.Executable, command.Args...)
+	cmd.Dir = command.ProjectDir
+	configureCommand(cmd)
 	// WaitDelay bounds cancellation and descendants that retain inherited
 	// output descriptors after the command exits. The capture reader below
 	// applies the same bound while keeping truncation observable.
@@ -240,7 +228,6 @@ func RunWithOptions(ctx context.Context, command gradle.Command, logDir string, 
 	rawLogClosed = true
 
 	result := Result{
-		Sandboxed:        sandboxed,
 		ExitCode:         exitCode,
 		Duration:         duration,
 		StartTime:        startedAt,

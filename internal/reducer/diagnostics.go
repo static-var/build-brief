@@ -107,13 +107,13 @@ func (e diagnosticEvidence) add(id, line string) {
 
 var diagnosticRules = []diagnosticRule{
 	{
-		ID:         "antigravity_worker_connection",
+		ID:         "antigravity_gradle_connection",
 		Category:   "environment",
 		Severity:   "error",
-		Summary:    "The Antigravity sandbox blocked a local Gradle worker connection",
+		Summary:    "Gradle could not connect to its daemon or test worker",
 		Confidence: "high",
 		Priority:   5,
-		NextChecks: []string{"Run this task where Gradle workers can connect to 127.0.0.1"},
+		NextChecks: []string{"Check whether the Antigravity sandbox blocks local connections. If it does, request approval to run this command outside the sandbox."},
 	},
 	{
 		ID:         "android_sdk_license",

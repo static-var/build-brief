@@ -299,27 +299,27 @@ func TestNeedleIndexFindsEveryRuleShape(t *testing.T) {
 	}
 }
 
-func TestAntigravityWorkerConnectionFailure(t *testing.T) {
+func TestAntigravityGradleConnectionFailure(t *testing.T) {
+	const daemon = "Could not connect to the Gradle daemon."
 	const worker = "org.gradle.internal.remote.internal.ConnectException: Could not connect to server [worker port:61205, addresses:[/127.0.0.1]]."
 	const denial = "Caused by: java.net.SocketException: Operation not permitted"
 	for _, tc := range []struct {
-		sandboxed    bool
+		agent        string
 		line, reason string
 		want         bool
 	}{
-		{true, worker + "\n\tat org.gradle.internal.remote.internal.inet.TcpOutgoingConnector.connect(TcpOutgoingConnector.java:92)", denial, true},
-		{true, worker + "\nCaused by: another error", denial, false},
-		{false, worker, denial, false},
-		{true, worker, "Caused by: java.net.ConnectException: Connection refused", false},
-		{true, "Failed to download a dependency", denial, false},
+		{"1", daemon, "", true},
+		{"", daemon, "", false},
+		{"1", worker + "\n\tat org.gradle.internal.remote.internal.inet.TcpOutgoingConnector.connect(TcpOutgoingConnector.java:92)", denial, true},
+		{"1", worker + "\nCaused by: another error", denial, false},
+		{"", worker, denial, false},
+		{"1", worker, "Caused by: java.net.ConnectException: Connection refused", false},
+		{"1", "Failed to download a dependency", denial, false},
 	} {
-		result := runner.Result{Sandboxed: tc.sandboxed, ExitCode: 1, RawLogPath: writeTestLog(t, []string{tc.line, tc.reason, "> Task :test FAILED", "BUILD FAILED in 2s"})}
-		summary, err := Reduce(gradle.Command{Executable: "gradlew", ProjectDir: t.TempDir(), Args: []string{"test"}}, result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hasDiagnostic(summary, "antigravity_worker_connection") != tc.want {
-			t.Errorf("sandbox=%v, log=%q %q, got %+v", tc.sandboxed, tc.line, tc.reason, summary.Diagnostics)
+		t.Setenv("ANTIGRAVITY_AGENT", tc.agent)
+		summary := reduceDiagnosticLog(t, []string{tc.line, tc.reason, "BUILD FAILED in 2s"})
+		if hasDiagnostic(summary, "antigravity_gradle_connection") != tc.want {
+			t.Errorf("agent=%q, log=%q %q, got %+v", tc.agent, tc.line, tc.reason, summary.Diagnostics)
 		}
 	}
 }
