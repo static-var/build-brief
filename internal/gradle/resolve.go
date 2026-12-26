@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -167,16 +168,10 @@ func SanitizeTrackingLine(command string) string {
 // needs redaction, there is no way to tell where its original value ended.
 func SanitizeHistoricCommand(command string) string {
 	label, versioned := strings.CutPrefix(command, trackingLineVersion)
-	for pass := range 8 {
+	for range 8 {
 		args := parseCommandLine(label)
 		safe := SanitizeArgs(args)
-		for i, arg := range args {
-			if arg == safe[i] {
-				continue
-			}
-			if pass == 0 && versioned && (arg == "--project-prop=" || arg == "--system-prop=") && safe[i] == arg+"<redacted>" {
-				continue
-			}
+		if !slices.Equal(args, safe) {
 			return redactedLegacyCommand
 		}
 		if !versioned && len(args) > 0 {

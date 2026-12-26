@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"build-brief/internal/gradle"
 )
 
 func TestParseCanonicalRecordMatchesJSONUnmarshal(t *testing.T) {
@@ -508,9 +510,14 @@ func TestExpandedHistoryRetainsQuotedTestFilter(t *testing.T) {
 func TestExpandedHistoryAcceptsEmptyPropertyValues(t *testing.T) {
 	for _, flag := range []string{"--project-prop=", "--system-prop="} {
 		t.Run(flag, func(t *testing.T) {
-			command := "v2:gradle" + strings.Repeat(" "+flag, 256)
+			args := make([]string, 256)
+			for i := range args {
+				args[i] = flag
+			}
+			command := gradle.Command{Executable: "gradle", Args: args}
 			want := "gradle" + strings.Repeat(" "+flag+"<redacted>", 256)
-			checkExpandedHistory(t, command, want)
+			checkExpandedHistory(t, command.TrackingLine(), want)
+			checkExpandedHistory(t, "v2:gradle"+strings.Repeat(" "+flag, 256), "<redacted legacy command>")
 		})
 	}
 }
@@ -525,6 +532,8 @@ func TestExpandedHistoryRedactsAmbiguousProperties(t *testing.T) {
 		`gradle --tests "Some'  Test -Ppassword=privateWord extraWord"`,
 		"v2:gradle -Ppassword=privateWord extraWord",
 		"v2:gradle --system-prop password=privateWord extraWord",
+		"v2:gradle --project-prop= privateWord extraWord",
+		"v2:gradle --system-prop= privateWord extraWord",
 		`v2:gradle --tests "Some Test --project-prop= privateWord extraWord"`,
 		`v2:gradle --tests "Some Test --system-prop= privateWord extraWord"`,
 	} {
