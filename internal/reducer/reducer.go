@@ -28,6 +28,7 @@ const (
 )
 
 var (
+	elidedStackFrames    = regexp.MustCompile(`^\.\.\. [0-9]+ more$`)
 	taskFailurePattern   = regexp.MustCompile(`^> Task (.+) FAILED$`)
 	taskExecutionPattern = regexp.MustCompile(`Execution failed for task '([^']+)'\.`)
 	testFailurePattern   = regexp.MustCompile(`^(.+?) > (.+?) FAILED$`)
@@ -768,6 +769,8 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 	reader := bufio.NewReaderSize(file, logReadBufferSize)
 	lowerBuf := make([]byte, 0, 512)
 	collectDiagnostics := !summary.Success
+	antigravity := collectDiagnostics && os.Getenv("ANTIGRAVITY_AGENT") == "1"
+	localWorkerFailed := false
 	captureContextRemaining := 0
 	captureCompilerRemaining := 0
 	captureBuildScanURLRemaining := 0
@@ -787,6 +790,16 @@ func ReduceWithOptions(command gradle.Command, result runner.Result, opts Option
 		lower, lowerBuf = toLowerScratch(text, lowerBuf)
 		if collectDiagnostics {
 			diagnosticEvidence.collect(text, lower)
+			if antigravity {
+				if text == "Could not connect to the Gradle daemon." ||
+					(localWorkerFailed && text == "Caused by: java.net.SocketException: Operation not permitted") {
+					diagnosticEvidence.add("antigravity_gradle_connection", text)
+				}
+				if !strings.HasPrefix(text, "at ") && !(localWorkerFailed && elidedStackFrames.MatchString(text)) {
+					localWorkerFailed = strings.Contains(text, "org.gradle.internal.remote.internal.ConnectException: Could not connect to server") &&
+						strings.Contains(text, "127.0.0.1")
+				}
+			}
 		}
 		invocation.observeTask(text)
 

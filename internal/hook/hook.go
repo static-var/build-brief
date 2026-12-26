@@ -73,6 +73,10 @@ func Run(agent string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var powerShellChanged bool
 	if agent == Codex {
 		_, powerShellChanged = rewrite.PowerShellCommandWithExecutable(command, binary)
+		// The hook cannot tell which shell interprets the pipe.
+		if changed != powerShellChanged && rewrite.AmbiguousPipeline(command) {
+			return 0
+		}
 		if changed && !powerShellChanged && rewrite.HasPowerShellStopParsing(command) {
 			// The unidentified tool shell may treat Bash-looking commands as PowerShell literal data.
 			return 0

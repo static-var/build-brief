@@ -298,3 +298,29 @@ func TestNeedleIndexFindsEveryRuleShape(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityGradleConnectionFailure(t *testing.T) {
+	const daemon = "Could not connect to the Gradle daemon."
+	const worker = "org.gradle.internal.remote.internal.ConnectException: Could not connect to server [worker port:61205, addresses:[/127.0.0.1]]."
+	const denial = "Caused by: java.net.SocketException: Operation not permitted"
+	for _, tc := range []struct {
+		agent        string
+		line, reason string
+		want         bool
+	}{
+		{"1", daemon, "", true},
+		{"", daemon, "", false},
+		{"1", worker + "\n\tat org.gradle.internal.remote.internal.inet.TcpOutgoingConnector.connect(TcpOutgoingConnector.java:92)", denial, true},
+		{"1", worker + "\n\t... 3 more", denial, true},
+		{"1", worker + "\nCaused by: another error", denial, false},
+		{"", worker, denial, false},
+		{"1", worker, "Caused by: java.net.ConnectException: Connection refused", false},
+		{"1", "Failed to download a dependency", denial, false},
+	} {
+		t.Setenv("ANTIGRAVITY_AGENT", tc.agent)
+		summary := reduceDiagnosticLog(t, []string{tc.line, tc.reason, "BUILD FAILED in 2s"})
+		if hasDiagnostic(summary, "antigravity_gradle_connection") != tc.want {
+			t.Errorf("agent=%q, log=%q %q, got %+v", tc.agent, tc.line, tc.reason, summary.Diagnostics)
+		}
+	}
+}

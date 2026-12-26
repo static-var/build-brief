@@ -107,6 +107,15 @@ func (e diagnosticEvidence) add(id, line string) {
 
 var diagnosticRules = []diagnosticRule{
 	{
+		ID:         "antigravity_gradle_connection",
+		Category:   "environment",
+		Severity:   "error",
+		Summary:    "Gradle could not connect to its daemon or test worker",
+		Confidence: "high",
+		Priority:   5,
+		NextChecks: []string{"Check the Antigravity sandbox logs for a denied connection to 127.0.0.1"},
+	},
+	{
 		ID:         "android_sdk_license",
 		Category:   "android_sdk",
 		Severity:   "error",
@@ -213,7 +222,7 @@ func Diagnose(evidence diagnosticEvidence, summary Summary) []Diagnostic {
 			continue
 		}
 		ruleEvidence := append([]string{}, evidence[rule.ID]...)
-		if len(ruleEvidence) == 0 {
+		if len(ruleEvidence) == 0 && len(rule.Needles) > 0 {
 			ruleEvidence = matchingEvidence(summary.ImportantLines, rule.Needles)
 		}
 		if len(ruleEvidence) == 0 {
