@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -685,26 +686,215 @@ type HintScanMetadata struct {
 	Truncated   bool
 }
 
+// hintFinder returns the bounds of the first match at or after offset.
+type hintFinder func(text string, offset int) (start, end int, ok bool)
+
+type hintFinders struct {
+	rooted    hintFinder
+	relative  hintFinder
+	quoted    hintFinder
+	extension hintFinder
+}
+
+// The patterns define a hint. asciiHintFinders returns the same matches in one
+// pass, but only for ASCII text: (?i) also folds some non-ASCII letters.
+var (
+	regexpHintFinders = hintFinders{
+		rooted:    regexpHintFinder(rootedArtifactHintPattern),
+		relative:  regexpHintFinder(relativeArtifactHintPattern),
+		quoted:    regexpHintFinder(quotedArtifactHintPattern),
+		extension: regexpHintFinder(artifactExtensionPattern),
+	}
+	asciiHintFinders = hintFinders{
+		rooted:    findRootedHint,
+		relative:  findRelativeHint,
+		quoted:    findQuotedHint,
+		extension: findHintExtension,
+	}
+)
+
+func findersFor(text string) hintFinders {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return regexpHintFinders
+		}
+	}
+	return asciiHintFinders
+}
+
+func regexpHintFinder(pattern *regexp.Regexp) hintFinder {
+	return func(text string, offset int) (int, int, bool) {
+		match := pattern.FindStringIndex(text[offset:])
+		if match == nil {
+			return 0, 0, false
+		}
+		return offset + match[0], offset + match[1], true
+	}
+}
+
+// findRootedHint implements rootedArtifactHintPattern.
+func findRootedHint(text string, offset int) (int, int, bool) {
+	for start := offset; start < len(text); start++ {
+		i := hintRootEnd(text, start)
+		if i < 0 {
+			continue
+		}
+		for ; i < len(text) && !isHintQuoteOrAngle(text[i]); i++ {
+			if end := hintExtensionEnd(text, i, false); end >= 0 {
+				if end+1 < len(text) && isSlash(text[end]) && isRootedHintTail(text[end+1]) {
+					for end++; end < len(text) && isRootedHintTail(text[end]); end++ {
+					}
+				}
+				return start, end, true
+			}
+		}
+		// No start before i can match: its path would have to cross text[i].
+		start = i
+	}
+	return 0, 0, false
+}
+
+// hintRootEnd returns the end of a path root at start, with or without one
+// file:// scheme before it, or -1.
+func hintRootEnd(text string, start int) int {
+	const scheme = "file://"
+	if len(text)-start > len(scheme) && strings.EqualFold(text[start:start+len(scheme)], scheme) {
+		start += len(scheme)
+	}
+	rest := text[start:]
+	switch {
+	case rest[0] == '/':
+		return start + 1
+	case strings.HasPrefix(rest, "./"):
+		return start + 2
+	case strings.HasPrefix(rest, "../"):
+		return start + 3
+	case len(rest) >= 3 && isASCIILetter(rest[0]) && rest[1] == ':' && isSlash(rest[2]):
+		return start + 3
+	default:
+		return -1
+	}
+}
+
+// findRelativeHint implements relativeArtifactHintPattern.
+func findRelativeHint(text string, offset int) (int, int, bool) {
+	for start := offset; start < len(text); start++ {
+		i := start
+		for i < len(text) && isHintNameByte(text[i]) {
+			i++
+		}
+		if i == start || i == len(text) || !isSlash(text[i]) {
+			start = i
+			continue
+		}
+		for i++; i < len(text) && isRelativeHintByte(text[i]); i++ {
+			if end := hintExtensionEnd(text, i, false); end >= 0 {
+				if end < len(text) && isSlash(text[end]) {
+					for end++; end < len(text) && isRelativeHintByte(text[end]); end++ {
+					}
+				}
+				return start, end, true
+			}
+		}
+		// No start before i can match: its path would have to cross text[i].
+		start = i
+	}
+	return 0, 0, false
+}
+
+// findQuotedHint implements quotedArtifactHintPattern.
+func findQuotedHint(text string, offset int) (int, int, bool) {
+	open := -1
+	found := false
+	for i := offset; i < len(text); i++ {
+		if text[i] == '"' || text[i] == '\'' {
+			if found {
+				return open, i + 1, true
+			}
+			open = i
+			continue
+		}
+		if open < 0 || found || i == open+1 {
+			continue
+		}
+		end := hintExtensionEnd(text, i, false)
+		found = end >= 0 && end < len(text) && (text[end] == '"' || text[end] == '\'' || isSlash(text[end]))
+	}
+	return 0, 0, false
+}
+
+// findHintExtension implements artifactExtensionPattern.
+func findHintExtension(text string, offset int) (int, int, bool) {
+	for i := offset; i < len(text); i++ {
+		if end := hintExtensionEnd(text, i, true); end >= 0 {
+			return i, end, true
+		}
+	}
+	return 0, 0, false
+}
+
+// hintExtensionEnd returns the end of the extension that starts at text[dot],
+// or -1. With wordEnd set, a word character must not follow the extension.
+func hintExtensionEnd(text string, dot int, wordEnd bool) int {
+	if text[dot] != '.' {
+		return -1
+	}
+	for _, extension := range hintExtensions {
+		end := dot + len(extension)
+		if end > len(text) || text[dot+1]|0x20 != extension[1] || !strings.EqualFold(text[dot:end], extension) {
+			continue
+		}
+		if wordEnd && end < len(text) && isWordByte(text[end]) {
+			continue
+		}
+		return end
+	}
+	return -1
+}
+
+func isASCIILetter(b byte) bool {
+	b |= 0x20
+	return b >= 'a' && b <= 'z'
+}
+
+func isWordByte(b byte) bool {
+	return isASCIILetter(b) || b >= '0' && b <= '9' || b == '_'
+}
+
+func isSlash(b byte) bool { return b == '/' || b == '\\' }
+
+func isHintNameByte(b byte) bool { return isWordByte(b) || b == '.' || b == '-' }
+
+func isRelativeHintByte(b byte) bool { return isHintNameByte(b) || isSlash(b) || b == ' ' }
+
+func isHintQuoteOrAngle(b byte) bool { return b == '"' || b == '\'' || b == '<' || b == '>' }
+
+func isRootedHintTail(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\f', '\r', ':', ',', ';':
+		return false
+	}
+	return !isHintQuoteOrAngle(b)
+}
+
 type hintMatcher struct {
-	pattern *regexp.Regexp
-	offset  int
-	start   int
-	end     int
-	done    bool
+	find   hintFinder
+	offset int
+	start  int
+	end    int
+	done   bool
 }
 
 func (m *hintMatcher) advance(text string) {
 	if m.done {
 		return
 	}
-	match := m.pattern.FindStringIndex(text[m.offset:])
-	if match == nil {
+	start, end, ok := m.find(text, m.offset)
+	if !ok {
 		m.done = true
 		return
 	}
-	m.start = m.offset + match[0]
-	m.end = m.offset + match[1]
-	m.offset = m.end
+	m.start, m.end, m.offset = start, end, end
 }
 
 // ScanHints streams raw candidate matches from one log line. It keeps
@@ -712,16 +902,14 @@ func (m *hintMatcher) advance(text string) {
 // unbounded FindAll result. Limits are applied before the callback; pass zero
 // for both limits when the caller needs complete, allocation-bounded parsing.
 func ScanHints(text string, maxCount, maxBytes int, visit func(string)) HintScanMetadata {
-	return scanHintCandidates(text, maxCount, maxBytes, visit, true)
-}
-
-func scanHintCandidates(text string, maxCount, maxBytes int, visit func(string), includeQuoted bool) HintScanMetadata {
-	matchers := []hintMatcher{
-		{pattern: rootedArtifactHintPattern},
-		{pattern: relativeArtifactHintPattern},
+	if strings.IndexByte(text, '.') < 0 {
+		return HintScanMetadata{} // Every hint has an extension.
 	}
-	if includeQuoted {
-		matchers = append(matchers, hintMatcher{pattern: quotedArtifactHintPattern})
+	finders := findersFor(text)
+	matchers := [...]hintMatcher{
+		{find: finders.rooted},
+		{find: finders.relative},
+		{find: finders.quoted},
 	}
 	for i := range matchers {
 		matchers[i].advance(text)
@@ -751,8 +939,8 @@ func scanHintCandidates(text string, maxCount, maxBytes int, visit func(string),
 			continue
 		}
 
-		if includeQuoted && best == len(matchers)-1 {
-			quoted := scanQuotedHintCandidates(text, start, end, maxCount, maxBytes, metadata, visit)
+		if best == len(matchers)-1 {
+			quoted := scanQuotedHintCandidates(finders.extension, text, start, end, maxCount, maxBytes, metadata, visit)
 			metadata.Parsed += quoted.Parsed
 			metadata.ParsedBytes += quoted.ParsedBytes
 			if quoted.Truncated {
@@ -773,7 +961,7 @@ func scanHintCandidates(text string, maxCount, maxBytes int, visit func(string),
 	return metadata
 }
 
-func scanQuotedHintCandidates(text string, start, end, maxCount, maxBytes int, current HintScanMetadata, visit func(string)) HintScanMetadata {
+func scanQuotedHintCandidates(findExtension hintFinder, text string, start, end, maxCount, maxBytes int, current HintScanMetadata, visit func(string)) HintScanMetadata {
 	if end-start < 2 {
 		return HintScanMetadata{}
 	}
@@ -785,27 +973,25 @@ func scanQuotedHintCandidates(text string, start, end, maxCount, maxBytes int, c
 	}
 
 	content := text[start+1 : end-1]
-	if !hasMultipleArtifactExtensions(content) {
+	if !hasMultipleArtifactExtensions(findExtension, content) {
 		var metadata HintScanMetadata
 		acceptHintCandidate(content, remainingHintCount(maxCount, current.Parsed), remainingHintBytes(maxBytes, current.ParsedBytes), &metadata, visit)
 		return metadata
 	}
 
-	return scanQuotedMultipleArtifactPaths(content, remainingHintCount(maxCount, current.Parsed), remainingHintBytes(maxBytes, current.ParsedBytes), visit)
+	return scanQuotedMultipleArtifactPaths(findExtension, content, remainingHintCount(maxCount, current.Parsed), remainingHintBytes(maxBytes, current.ParsedBytes), visit)
 }
 
-func scanQuotedMultipleArtifactPaths(text string, maxCount, maxBytes int, visit func(string)) HintScanMetadata {
+func scanQuotedMultipleArtifactPaths(findExtension hintFinder, text string, maxCount, maxBytes int, visit func(string)) HintScanMetadata {
 	metadata := HintScanMetadata{}
 	offset := 0
 	previousEnd := 0
 	first := true
 	for {
-		match := artifactExtensionPattern.FindStringIndex(text[offset:])
-		if match == nil {
+		start, end, ok := findExtension(text, offset)
+		if !ok {
 			break
 		}
-		start := offset + match[0]
-		end := offset + match[1]
 		if !first && !quotedPathBoundary(text[previousEnd:start]) {
 			previousEnd = end
 			offset = end
@@ -830,23 +1016,19 @@ func scanQuotedMultipleArtifactPaths(text string, maxCount, maxBytes int, visit 
 	return metadata
 }
 
-func hasMultipleArtifactExtensions(text string) bool {
-	first := artifactExtensionPattern.FindStringIndex(text)
-	if first == nil {
-		return false
-	}
-	previousEnd := first[1]
-	for {
-		next := artifactExtensionPattern.FindStringIndex(text[previousEnd:])
-		if next == nil {
+func hasMultipleArtifactExtensions(findExtension hintFinder, text string) bool {
+	_, previousEnd, ok := findExtension(text, 0)
+	for ok {
+		var start, end int
+		if start, end, ok = findExtension(text, previousEnd); !ok {
 			return false
 		}
-		start := previousEnd + next[0]
 		if quotedPathBoundary(text[previousEnd:start]) {
 			return true
 		}
-		previousEnd += next[1]
+		previousEnd = end
 	}
+	return false
 }
 
 func quotedPathBoundary(segment string) bool {
