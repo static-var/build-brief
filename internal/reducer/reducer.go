@@ -1153,6 +1153,13 @@ func enrichWithJUnitResults(projectDir string, result runner.Result, invocation 
 
 		clear(suite.TestCases)
 		suite.TestCases = suite.TestCases[:0]
+		if fastPassed, fastSkipped, ok := parseFastJUnitSuite(content); ok {
+			metadata.Parsed++
+			passedCount += fastPassed
+			metadata.SkippedTests += fastSkipped
+			continue
+		}
+
 		if err := xml.Unmarshal(content, &suite); err != nil {
 			// An incomplete testcase can leave fields beyond the decoded length.
 			suite = junitTestSuite{}
