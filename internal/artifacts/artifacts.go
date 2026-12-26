@@ -548,19 +548,14 @@ func Capture(projectDir string) Snapshot {
 		ClassEntries:    make(map[string]SnapshotEntry),
 		CodegenEntries:  make(map[string]SnapshotEntry),
 	}
-	var artifactEntries, classEntries, codegenEntries *snapshotEntryRetainer
-
+	window := newCaptureWindow(projectDir, &snapshot)
 	walkBuildDirs(projectDir, func(path string, err error) {
 		if err != nil {
 			return
 		}
-		if artifactEntries == nil {
-			artifactEntries = newSnapshotEntryRetainer(snapshot.ArtifactEntries, &snapshot.Metadata.ArtifactEntries, maxSnapshotArtifactEntries, artifactSnapshotCandidateLess)
-			classEntries = newSnapshotEntryRetainer(snapshot.ClassEntries, &snapshot.Metadata.ClassEntries, maxSnapshotClassEntries, lexicographicSnapshotCandidateLess)
-			codegenEntries = newSnapshotEntryRetainer(snapshot.CodegenEntries, &snapshot.Metadata.CodegenEntries, maxSnapshotCodegenEntries, lexicographicSnapshotCandidateLess)
-		}
-		captureBuildDir(path, projectDir, artifactEntries, classEntries, codegenEntries)
+		window.submit(path)
 	})
+	window.finish()
 
 	return snapshot
 }
@@ -661,13 +656,15 @@ func findGenerated(projectDir string, startedAt time.Time, snapshot Snapshot, hi
 	classCount := 0
 	codegenCount := 0
 
+	window := newScanWindow(projectDir, collector, hints, &classCount, &codegenCount)
 	collector.walkBuildDirs(func(path string, err error) {
 		if err != nil {
-			collector.addError(path, err)
+			window.submitWalkError(path, err)
 			return
 		}
-		scanBuildDir(path, projectDir, threshold, snapshot, collector, hints, &classCount, &codegenCount)
+		window.submitGenerated(path, threshold, snapshot)
 	})
+	window.finish()
 
 	for _, hint := range hints {
 		addHintArtifact(hint, projectDir, threshold, snapshot, collector)
@@ -706,13 +703,15 @@ func findAvailable(projectDir string, hints []string, collector *artifactCollect
 		defer collector.closeHints()
 	}
 
+	window := newScanWindow(projectDir, collector, hints, nil, nil)
 	collector.walkBuildDirs(func(path string, err error) {
 		if err != nil {
-			collector.addError(path, err)
+			window.submitWalkError(path, err)
 			return
 		}
-		scanAvailableBuildDir(path, projectDir, collector, hints)
+		window.submitAvailable(path)
 	})
+	window.finish()
 
 	for _, hint := range hints {
 		addAvailableHintArtifact(hint, projectDir, collector)
